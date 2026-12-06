@@ -29,7 +29,8 @@ pub struct ItemResult {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub enum RestorePoint {
-    Created(i64),
+    /// Verified in the list of restore points: its sequence number and creation time (local).
+    Created(i64, String),
     /// Windows reported success but made no new point (its 24-hour limit), or System Restore is off.
     Skipped(String),
     Failed(String),
@@ -58,10 +59,89 @@ struct StateMgrStatus {
     sequence: i64,
 }
 
-/// Creates a System Restore point through `SRSetRestorePointW`, the call behind WMI `SystemRestore.CreateRestorePoint`.
-/// It never changes the System Restore settings or the 24-hour frequency value.
+/// One entry of the Windows list of restore points.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RpInfo {
+    pub seq: i64,
+    pub unix: i64,
+    pub local: String,
+    pub desc: String,
+}
+
+/// Parses the lines `seq|unix|local time|description` printed by the listing script.
+pub fn parse_restore_points(text: &str) -> Vec<RpInfo> {
+    text.lines()
+        .filter_map(|l| {
+            let mut it = l.trim_start_matches('\u{feff}').trim().splitn(4, '|');
+            let seq = it.next()?.trim().parse().ok()?;
+            let unix = it.next()?.trim().parse().ok()?;
+            let local = it.next()?.trim().to_string();
+            let desc = it.next().unwrap_or("").trim().to_string();
+            Some(RpInfo { seq, unix, local, desc })
+        })
+        .collect()
+}
+
+/// The restore points of this PC (WMI `root\default` `SystemRestore`). Needs administrator rights.
+pub fn list_restore_points() -> Result<Vec<RpInfo>, String> {
+    use std::os::windows::process::CommandExt;
+    let sys = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+    let exe = Path::new(&sys).join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+    let script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance -Namespace root/default -ClassName SystemRestore | ForEach-Object { $t=$_.CreationTime; if($t -is [string]){ $t=[Management.ManagementDateTimeConverter]::ToDateTime($t) }; '{0}|{1}|{2}|{3}' -f $_.SequenceNumber, ([DateTimeOffset]$t).ToUnixTimeSeconds(), $t.ToString('yyyy-MM-dd HH:mm'), $_.Description }";
+    let out = std::process::Command::new(exe).args(["-NoProfile", "-NonInteractive", "-Command", script]).creation_flags(0x0800_0000).output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().chars().take(200).collect());
+    }
+    Ok(parse_restore_points(&String::from_utf8_lossy(&out.stdout)))
+}
+
+const FREQ_KEY: &str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SystemRestore";
+const FREQ_VALUE: &str = "SystemRestorePointCreationFrequency";
+const DEFAULT_FREQ_MINUTES: i64 = 1440;
+
+/// The Windows value that limits restore points (minutes); `None` when it is not set.
+pub fn read_frequency() -> Option<u32> {
+    Key::open(Hive::Hklm, FREQ_KEY).and_then(|k| k.get_dword(FREQ_VALUE))
+}
+
+/// If Windows would skip a new restore point now, the creation time of the newest one that blocks it.
+pub fn throttle_decision(newest_unix: Option<i64>, now: i64, frequency: Option<u32>) -> Option<i64> {
+    let window = match frequency {
+        Some(0) => return None,
+        Some(m) => m as i64,
+        None => DEFAULT_FREQ_MINUTES,
+    } * 60;
+    newest_unix.filter(|t| now - *t < window && now >= *t)
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RestoreStatus {
+    /// Local time of the newest restore point, if any.
+    pub newest_local: Option<String>,
+    /// Windows would skip a new point now.
+    pub throttled: bool,
+    pub frequency: Option<u32>,
+}
+
+pub fn restore_status() -> Result<RestoreStatus, String> {
+    let pts = list_restore_points()?;
+    let newest = pts.iter().max_by_key(|p| p.unix);
+    let freq = read_frequency();
+    let thr = throttle_decision(newest.map(|p| p.unix), crate::util::now_secs() as i64, freq).is_some();
+    Ok(RestoreStatus { newest_local: newest.map(|p| p.local.clone()), throttled: thr, frequency: freq })
+}
+
+/// A point with our description made after `started`.
+pub fn find_created<'a>(points: &'a [RpInfo], description: &str, started: i64) -> Option<&'a RpInfo> {
+    points.iter().filter(|p| p.desc == description && p.unix >= started).max_by_key(|p| p.unix)
+}
+
+/// Creates a System Restore point through `SRSetRestorePointW` and **verifies** it in the list of points.
+/// Windows reports success when it silently skips (its 24-hour limit), so only a point that is really in the
+/// list, with our description and made after the call started, counts as created.
 pub fn create_restore_point(description: &str) -> RestorePoint {
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    let started = crate::util::now_secs() as i64 - 5;
     unsafe {
         let lib = LoadLibraryW(wide("srclient.dll").as_ptr());
         if lib.is_null() {
@@ -89,11 +169,61 @@ pub fn create_restore_point(description: &str) -> RestorePoint {
         let end = RestorePointInfoW { event_type: 101, point_type: 1, sequence: seq, description: [0; 256] };
         let mut st2 = StateMgrStatus { status: 0, sequence: 0 };
         f(&end, &mut st2);
-        if seq == 0 {
-            RestorePoint::Skipped("Windows did not create a new point (it allows one every 24 hours, or System Restore is off)".into())
-        } else {
-            RestorePoint::Created(seq)
+    }
+    match list_restore_points() {
+        Ok(points) => match find_created(&points, description, started) {
+            Some(p) => RestorePoint::Created(p.seq, p.local.clone()),
+            None => {
+                let newest = points.iter().max_by_key(|p| p.unix).map(|p| p.local.clone());
+                RestorePoint::Skipped(match newest {
+                    Some(t) => format!("Windows did not make a new restore point: it allows one per 24 hours, and the newest is from {}", t),
+                    None => "Windows did not make a restore point (System Restore may be off)".into(),
+                })
+            }
+        },
+        Err(e) => RestorePoint::Skipped(format!("a restore point could not be verified, so it is not counted ({})", e)),
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+struct SavedFrequency {
+    existed: bool,
+    value: u32,
+}
+
+fn saved_frequency_path() -> PathBuf {
+    crate::paths::data_dir().join("restore-frequency.json")
+}
+
+/// The opt-in setting "Allow more than one restore point per day". Only ever called on the user's action.
+/// On: remembers the old value (or that there was none) and sets the Windows value to 0. Off: puts it back.
+pub fn set_multi_restore(enable: bool) -> Result<String, String> {
+    let saved = saved_frequency_path();
+    if enable {
+        if !saved.exists() {
+            let cur = read_frequency();
+            let rec = SavedFrequency { existed: cur.is_some(), value: cur.unwrap_or(0) };
+            std::fs::create_dir_all(crate::paths::data_dir()).map_err(|e| e.to_string())?;
+            std::fs::write(&saved, serde_json::to_string(&rec).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         }
+        let k = Key::create(Hive::Hklm, FREQ_KEY).ok_or("cannot open the System Restore key")?;
+        if !k.set(FREQ_VALUE, &Value::dword(0)) {
+            return Err("cannot write the value".into());
+        }
+        log::info("set SystemRestorePointCreationFrequency = 0 (user opted in)");
+        Ok("on".into())
+    } else {
+        let rec: Option<SavedFrequency> = std::fs::read_to_string(&saved).ok().and_then(|t| serde_json::from_str(&t).ok());
+        if let Some(rec) = rec {
+            let k = Key::create(Hive::Hklm, FREQ_KEY).ok_or("cannot open the System Restore key")?;
+            let ok = if rec.existed { k.set(FREQ_VALUE, &Value::dword(rec.value)) } else { k.delete_value(FREQ_VALUE) || k.get(FREQ_VALUE).is_none() };
+            if !ok {
+                return Err("cannot restore the previous value".into());
+            }
+            let _ = std::fs::remove_file(&saved);
+            log::info("restored SystemRestorePointCreationFrequency (user opted out)");
+        }
+        Ok("off".into())
     }
 }
 
@@ -589,6 +719,39 @@ fn restore_task(s: &mut Session, idx: usize) -> Result<(), RestoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_point_listing_is_parsed() {
+        let text = "\u{feff}7|1796515560|2026-12-06 00:06|Установщик модулей Windows\n8|1796540000|2026-12-06 07:00|Wipely: remove A|B\nnoise\n\n";
+        let v = parse_restore_points(text);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0], RpInfo { seq: 7, unix: 1796515560, local: "2026-12-06 00:06".into(), desc: "Установщик модулей Windows".into() });
+        assert_eq!(v[1].desc, "Wipely: remove A|B");
+    }
+
+    #[test]
+    fn a_point_counts_only_with_our_description_and_a_fresh_time() {
+        let v = vec![
+            RpInfo { seq: 265, unix: 1000, local: "old".into(), desc: "Wipely: remove X".into() },
+            RpInfo { seq: 266, unix: 5000, local: "other".into(), desc: "Windows Modules Installer".into() },
+        ];
+        assert!(find_created(&v, "Wipely: remove X", 4000).is_none(), "an old point with our text is not new");
+        assert!(find_created(&v, "Wipely: remove Y", 0).is_none());
+        let mut w = v.clone();
+        w.push(RpInfo { seq: 267, unix: 6000, local: "now".into(), desc: "Wipely: remove X".into() });
+        assert_eq!(find_created(&w, "Wipely: remove X", 4000).unwrap().seq, 267);
+    }
+
+    #[test]
+    fn the_24_hour_throttle_decision() {
+        let now = 1_000_000;
+        assert_eq!(throttle_decision(Some(now - 3600), now, None), Some(now - 3600));
+        assert_eq!(throttle_decision(Some(now - 3600), now, Some(1440)), Some(now - 3600));
+        assert_eq!(throttle_decision(Some(now - 25 * 3600), now, None), None);
+        assert_eq!(throttle_decision(Some(now - 3600), now, Some(0)), None, "frequency 0 means no limit");
+        assert_eq!(throttle_decision(Some(now - 3600), now, Some(30)), None, "a 30 minute limit has passed");
+        assert_eq!(throttle_decision(None, now, None), None);
+    }
 
     #[test]
     fn uninstall_key_validation() {

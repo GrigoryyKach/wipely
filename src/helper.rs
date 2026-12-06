@@ -14,6 +14,7 @@ fn main() {
     let (Some(pipe), Some(token), Some(parent), Some(sid)) = (arg(&args, "--pipe"), arg(&args, "--token"), arg(&args, "--parent").and_then(|p| p.parse::<u32>().ok()), arg(&args, "--sid")) else {
         std::process::exit(2);
     };
+    wipely::log::set_role("helper");
     wipely::paths::init_protection();
     wipely::log::info("helper started");
     let r = wipely::ipc::serve(&pipe, &token, parent, &sid);

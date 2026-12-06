@@ -19,6 +19,10 @@ pub enum Request {
     ListPrograms,
     Scan { evidence: Evidence },
     CreateRestorePoint { description: String },
+    /// Would Windows skip a restore point right now (its 24-hour limit)?
+    RestorePointStatus,
+    /// The opt-in setting "more than one restore point per day".
+    SetMultiRestore { enable: bool },
     RunUninstaller { key_path: String, quiet: bool, timeout_secs: u64 },
     RemoveStorePackage { full_name: String },
     Quarantine { program: String, restore_point: String, items: Vec<ItemSpec>, dry_run: bool },
@@ -37,6 +41,7 @@ pub enum Response {
     Programs { programs: Vec<Program> },
     Scan { result: ScanResult },
     RestorePoint { outcome: RestorePoint },
+    RestoreStatus { status: engine::RestoreStatus },
     Uninstall { run: UninstallRun },
     Quarantine { session_id: String, results: Vec<ItemResult>, reboot_needed: bool },
     Restore { results: Vec<RestoreResult> },
@@ -101,7 +106,7 @@ pub fn validate(req: &Request) -> Result<(), String> {
                 return Err("bad session id".into());
             }
         }
-        Request::Ping | Request::ListPrograms | Request::UsnSnapshot | Request::Shutdown => {}
+        Request::Ping | Request::ListPrograms | Request::UsnSnapshot | Request::Shutdown | Request::RestorePointStatus | Request::SetMultiRestore { .. } => {}
     }
     Ok(())
 }
@@ -150,6 +155,14 @@ pub fn handle(st: &mut HelperState, req: Request) -> Response {
         }
         Request::Scan { evidence } => Response::Scan { result: scan::scan(&evidence) },
         Request::CreateRestorePoint { description } => Response::RestorePoint { outcome: engine::create_restore_point(&description) },
+        Request::RestorePointStatus => match engine::restore_status() {
+            Ok(status) => Response::RestoreStatus { status },
+            Err(message) => Response::Err { message },
+        },
+        Request::SetMultiRestore { enable } => match engine::set_multi_restore(enable) {
+            Ok(_) => Response::Ok,
+            Err(message) => Response::Err { message },
+        },
         Request::RunUninstaller { key_path, quiet, timeout_secs } => match engine::run_uninstaller(&key_path, quiet, timeout_secs) {
             Ok(run) => Response::Uninstall { run },
             Err(message) => Response::Err { message },

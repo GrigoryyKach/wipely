@@ -68,6 +68,8 @@ enum Msg {
     Committed(Result<Committed, String>),
     Restored(Result<Vec<RestoreResult>, String>),
     Deleted(Result<(), String>),
+    /// The opt-in restore-point frequency was changed (or not): the wanted state and the outcome.
+    MultiRestore(bool, Result<(), String>),
 }
 
 struct Setup {
@@ -94,6 +96,9 @@ struct Review {
     prepared: Prepared,
     sel: HashSet<u32>,
     mode: Mode,
+    /// Kept items the user ticked by hand (Advanced mode, after a confirmation).
+    unlocked: HashSet<u32>,
+    ask_unlock: Option<u32>,
 }
 
 struct Summary {
@@ -355,6 +360,17 @@ impl App {
                 Msg::Confirm(reason, reply) => self.flow = Flow::Confirm(reason, reply),
                 Msg::Prepared(res) => self.on_prepared(res),
                 Msg::Committed(res) => self.on_committed(ctx, res),
+                Msg::MultiRestore(want, res) => {
+                    let s = self.s();
+                    match res {
+                        Ok(()) => {
+                            self.cfg.allow_multi_restore = want;
+                            self.cfg.save();
+                            self.toast = Some((if want { s.rp_multi_on } else { s.rp_multi_off }.to_string(), ctx.input(|i| i.time) + 3.0));
+                        }
+                        Err(e) => self.toast = Some((e, ctx.input(|i| i.time) + 4.0)),
+                    }
+                }
                 Msg::Restored(res) => self.on_restored(ctx, res),
                 Msg::Deleted(res) => {
                     self.q_msg = res.err();
@@ -380,6 +396,26 @@ impl App {
         let c = Arc::new(wipely::ipc::connect_helper()?);
         *g = Some(c.clone());
         Ok(c)
+    }
+
+    fn set_multi_restore(&mut self, ctx: &egui::Context, want: bool) {
+        if self.demo() || self.cfg.dry_run {
+            self.cfg.allow_multi_restore = want;
+            return;
+        }
+        let tx = self.tx.clone();
+        let slot = self.client.clone();
+        let ctx = ctx.clone();
+        let connecting = self.s().st_connecting.to_string();
+        std::thread::spawn(move || {
+            let res = Self::get_client(&slot, false, &tx, &connecting).and_then(|c| match c.call(wipely::ipc::Request::SetMultiRestore { enable: want })? {
+                wipely::ipc::Response::Ok => Ok(()),
+                wipely::ipc::Response::Err { message } => Err(message),
+                _ => Err("unexpected answer from the helper".into()),
+            });
+            let _ = tx.send(Msg::MultiRestore(want, res));
+            ctx.request_repaint();
+        });
     }
 
     fn start_run(&mut self, ctx: &egui::Context, setup: Setup) {
@@ -437,7 +473,7 @@ impl App {
                     }
                 }
                 let sel: HashSet<u32> = flow::default_selection(&prepared.scan.items, mode).into_iter().collect();
-                self.flow = Flow::Review(Review { prepared, sel, mode });
+                self.flow = Flow::Review(Review { prepared, sel, mode, unlocked: HashSet::new(), ask_unlock: None });
             }
             Err(e) => {
                 let s = self.s();
@@ -458,6 +494,7 @@ impl App {
             return;
         }
         let sel: Vec<u32> = rv.sel.iter().copied().collect();
+        let unlocked: Vec<u32> = rv.unlocked.iter().copied().collect();
         let tx = self.tx.clone();
         let slot = self.client.clone();
         let ctx = ctx.clone();
@@ -465,7 +502,7 @@ impl App {
         std::thread::spawn(move || {
             let res = (|| {
                 let client = Self::get_client(&slot, dry, &tx, &connecting)?;
-                flow::commit(&client, &rv.prepared, &sel, &restore, dry)
+                flow::commit(&client, &rv.prepared, &sel, &unlocked, &restore, dry)
             })();
             let _ = tx.send(Msg::Committed(res));
             ctx.request_repaint();
@@ -630,7 +667,7 @@ impl App {
                     let prepared = Prepared { program_name: "Quartz Player".into(), scan: ScanResult { items: demo::review_items(), notes: vec![] }, ..Default::default() };
                     let sel: HashSet<u32> = flow::default_selection(&prepared.scan.items, Mode::Moderate).into_iter().collect();
                     self.batch = Some(Batch { queue: vec![], idx: 0, opts: Options::default(), restore: None, moved: 0, sessions: vec![], failed: vec![], reboot: false, dry_would: 0 });
-                    self.flow = Flow::Review(Review { prepared, sel, mode: Mode::Moderate });
+                    self.flow = Flow::Review(Review { prepared, sel, mode: Mode::Moderate, unlocked: HashSet::new(), ask_unlock: None });
                 }
                 "quarantine" => {
                     self.flow = Flow::None;
@@ -1327,7 +1364,11 @@ impl App {
                 dialog(ctx, p, "confirm", 420.0, |ui| {
                     title(ui, s.no_restore_title, p);
                     ui.add_space(8.0);
-                    body(ui, &s.no_restore_body.replace("{reason}", reason.trim_end_matches('.')), p);
+                    if let Some(when) = reason.strip_prefix("throttle|") {
+                        body(ui, &s.rp_continue_body.replace("{reason}", &s.rp_throttle.replace("{time}", when)), p);
+                    } else {
+                        body(ui, &s.no_restore_body.replace("{reason}", reason.trim_end_matches('.')), p);
+                    }
                     ui.add_space(16.0);
                     ui.horizontal(|ui| {
                         if theme::button(ui, s.continue_btn, Btn::Primary, p).clicked() {
@@ -1504,6 +1545,7 @@ impl App {
             rows.extend(idx.into_iter().map(Row::Item));
         }
         let mut toggle: Option<u32> = None;
+        let mut ask: Option<u32> = None;
         let mut open_loc: Option<String> = None;
         let row_h = 44.0;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_h, rows.len(), |ui, range| {
@@ -1521,21 +1563,26 @@ impl App {
                             ui.painter().rect_filled(rect, 8.0, theme::alpha(p.raised, 120));
                         }
                         let cb = Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), vec2(16.0, 16.0));
+                        let unlocked = rv.unlocked.contains(&it.id);
                         let on = rv.sel.contains(&it.id);
-                        let enabled = it.selectable();
-                        if on && enabled {
+                        let enabled = it.selectable() || it.unlockable(mode);
+                        if on && enabled && (it.selectable() || unlocked) {
                             ui.painter().rect_filled(cb, 4.0, p.accent);
                             theme::icon_check(ui.painter(), cb.center(), p.on_accent);
                         } else {
                             ui.painter().rect(cb, 4.0, if enabled { p.input } else { p.raised }, Stroke::new(1.0, if enabled { p.line_hi } else { p.line }), StrokeKind::Inside);
                         }
                         if resp.clicked() && enabled {
-                            toggle = Some(it.id);
+                            if it.shared_kept && !unlocked {
+                                ask = Some(it.id);
+                            } else {
+                                toggle = Some(it.id);
+                            }
                         }
                         // right: confidence + size
                         let mut x = rect.right() - 12.0;
                         let (label, col) = if it.shared_kept {
-                            (s.shared_kept, p.muted)
+                            (if it.shared_similar { s.similar_kept } else { s.shared_kept }, p.muted)
                         } else if it.kind == Kind::Driver {
                             (s.conf_high, p.muted)
                         } else {
@@ -1584,6 +1631,37 @@ impl App {
         if let Some(id) = toggle {
             if !rv.sel.remove(&id) {
                 rv.sel.insert(id);
+            } else {
+                rv.unlocked.remove(&id);
+            }
+        }
+        if ask.is_some() {
+            rv.ask_unlock = ask;
+        }
+        if let Some(id) = rv.ask_unlock {
+            let other = items.iter().find(|i| i.id == id).map(|i| i.shared_with.clone()).unwrap_or_default();
+            dim_layer(ctx);
+            let mut ans: Option<bool> = None;
+            dialog(ctx, p, "unlock", 440.0, |ui| {
+                title(ui, s.unlock_title, p);
+                ui.add_space(8.0);
+                body(ui, &s.unlock_body.replace("{other}", &other), p);
+                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    if theme::button(ui, s.unlock_btn, Btn::Primary, p).clicked() {
+                        ans = Some(true);
+                    }
+                    if theme::button(ui, s.cancel, Btn::Secondary, p).clicked() {
+                        ans = Some(false);
+                    }
+                });
+            });
+            if let Some(a) = ans {
+                if a {
+                    rv.unlocked.insert(id);
+                    rv.sel.insert(id);
+                }
+                rv.ask_unlock = None;
             }
         }
         if let Some(path) = open_loc {
@@ -1595,7 +1673,7 @@ impl App {
         if commit {
             let sel = rv.sel.clone();
             // Only visible, selectable items can go.
-            rv.sel = items.iter().filter(|i| sel.contains(&i.id) && i.selectable()).map(|i| i.id).collect();
+            rv.sel = items.iter().filter(|i| sel.contains(&i.id) && (i.selectable() || (rv.unlocked.contains(&i.id) && i.unlockable(mode)))).map(|i| i.id).collect();
             self.commit(ctx, rv);
         } else if skip {
             // Skip this program, go on with the batch.
@@ -1672,7 +1750,13 @@ impl App {
                         ui.add_space(6.0);
                         theme::hint(ui, &format!("Restore point: {}", m.restore_point), p);
                         ui.add_space(8.0);
+                        if m.items.is_empty() {
+                            theme::hint(ui, s.q_nothing, p);
+                        }
                         ui.horizontal(|ui| {
+                            if m.items.is_empty() {
+                                return;
+                            }
                             if theme::button(ui, s.restore_all, Btn::Secondary, p).clicked() {
                                 restore = Some((m.id.clone(), None));
                             }
@@ -1777,6 +1861,12 @@ impl App {
             if switch_row(ui, p, s.s_restore, s.s_restore_hint, &mut v) {
                 self.cfg.restore_points = v;
                 self.touch(ctx);
+            }
+            ui.add_space(10.0);
+            let mut multi = self.cfg.allow_multi_restore;
+            if switch_row(ui, p, s.s_multi_rp, s.s_multi_rp_hint, &mut multi) {
+                // Only on the user's action; the helper changes the Windows value and the setting follows the result.
+                self.set_multi_restore(ctx, multi);
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {

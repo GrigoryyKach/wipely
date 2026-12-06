@@ -149,7 +149,7 @@ fn remove_app(r: &mut Report, client: &Client, name: &str, opts: &Options, resto
     }
     before_commit(r, &prepared);
     let sel = flow::default_selection(&prepared.scan.items, opts.mode);
-    match flow::commit(client, &prepared, &sel, &prepared.restore.clone(), opts.dry_run) {
+    match flow::commit(client, &prepared, &sel, &[], &prepared.restore.clone(), opts.dry_run) {
         Ok(c) => {
             for x in &c.results {
                 if !x.ok {
@@ -533,10 +533,38 @@ fn sc_regfile_live() -> Report {
 }
 
 fn sc_restore_point() -> Report {
+    use std::os::windows::process::CommandExt;
     let mut r = Report::new("restore_point");
-    let o = engine::create_restore_point("Wipely test");
-    r.note(format!("outcome: {:?}", o));
-    r.check("the call returned an outcome without crashing", true, format!("{:?}", o));
+    // The opt-in frequency setting must round-trip exactly, whatever System Restore does.
+    let before = engine::read_frequency();
+    r.note(format!("frequency value at the start: {:?}", before));
+    r.check("opting in sets the value to 0", engine::set_multi_restore(true).is_ok() && engine::read_frequency() == Some(0), format!("{:?}", engine::read_frequency()));
+    r.check("opting out puts the previous value back", engine::set_multi_restore(false).is_ok() && engine::read_frequency() == before, format!("{:?} vs {:?}", engine::read_frequency(), before));
+    // Try to turn System Restore on (inside the Sandbox only), then check the real list.
+    let sys = env("WINDIR");
+    let ps = Path::new(&sys).join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+    let _ = std::process::Command::new(ps).args(["-NoProfile", "-Command", "Enable-ComputerRestore -Drive 'C:\\'"]).creation_flags(0x0800_0000).output();
+    let first = engine::create_restore_point("Wipely test point A");
+    r.note(format!("first: {:?}", first));
+    match &first {
+        engine::RestorePoint::Created(seq, t) => {
+            r.check("a created point is really in the list", engine::list_restore_points().map(|l| l.iter().any(|p| p.seq == *seq && p.desc == "Wipely test point A")).unwrap_or(false), format!("#{} {}", seq, t));
+            let st = engine::restore_status();
+            r.check("Windows would now skip a new point (24-hour limit)", st.as_ref().map(|s| s.throttled).unwrap_or(false), format!("{:?}", st));
+            let second = engine::create_restore_point("Wipely test point B");
+            r.note(format!("second: {:?}", second));
+            r.check("a second point is reported as skipped, never as created", matches!(second, engine::RestorePoint::Skipped(_)), format!("{:?}", second));
+            engine::set_multi_restore(true).ok();
+            let third = engine::create_restore_point("Wipely test point C");
+            engine::set_multi_restore(false).ok();
+            r.check("with the opt-in on, another point is created", matches!(third, engine::RestorePoint::Created(..)), format!("{:?}", third));
+            r.check("opting out again restored the value", engine::read_frequency() == before, "");
+        }
+        other => {
+            r.note(format!("System Restore could not be turned on in this Sandbox, so creation was not verified: {:?}", other));
+            r.check("without System Restore the outcome is skipped or failed, never created", matches!(other, engine::RestorePoint::Skipped(_) | engine::RestorePoint::Failed(_)), format!("{:?}", other));
+        }
+    }
     r.finish()
 }
 

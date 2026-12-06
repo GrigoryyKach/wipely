@@ -32,12 +32,13 @@ pub struct Prepared {
     pub uninstall_exit: Option<u32>,
     pub reboot_hint: bool,
     pub scan: ScanResult,
+    pub mode: Mode,
 }
 
 pub fn restore_text(r: &Option<RestorePoint>) -> String {
     match r {
         None => "not requested".into(),
-        Some(RestorePoint::Created(n)) => format!("created (#{})", n),
+        Some(RestorePoint::Created(n, t)) => format!("created (#{}, {})", n, t),
         Some(RestorePoint::Skipped(s)) => format!("skipped: {}", s),
         Some(RestorePoint::Failed(s)) => format!("failed: {}", s),
     }
@@ -52,9 +53,17 @@ fn err(r: Response) -> String {
 
 /// Makes the restore point once. When Windows skips or refuses, `confirm_continue` decides.
 pub fn make_restore_point(client: &Client, description: &str, confirm_continue: &mut dyn FnMut(&str) -> bool) -> Result<Option<RestorePoint>, String> {
+    // Ask first: when Windows is going to skip it anyway, say so before anything is uninstalled.
+    if let Ok(Response::RestoreStatus { status }) = client.call(Request::RestorePointStatus) {
+        if status.throttled {
+            let when = status.newest_local.unwrap_or_default();
+            let outcome = RestorePoint::Skipped(format!("Windows skips it: a restore point was made at {}, less than 24 hours ago", when));
+            return if confirm_continue(&format!("throttle|{}", when)) { Ok(Some(outcome)) } else { Err("cancelled: no restore point was made".into()) };
+        }
+    }
     match client.call(Request::CreateRestorePoint { description: description.to_string() })? {
         Response::RestorePoint { outcome } => match &outcome {
-            RestorePoint::Created(_) => Ok(Some(outcome)),
+            RestorePoint::Created(..) => Ok(Some(outcome)),
             RestorePoint::Skipped(m) | RestorePoint::Failed(m) => {
                 if confirm_continue(m) {
                     Ok(Some(outcome))
@@ -70,7 +79,7 @@ pub fn make_restore_point(client: &Client, description: &str, confirm_continue: 
 /// Steps 1 to 4 up to the review screen. `restore_done` is set when a restore point already covers a batch.
 pub fn prepare(client: &Client, program: &Program, all: &[Program], opts: &Options, restore_done: &mut Option<RestorePoint>, confirm_continue: &mut dyn FnMut(&str) -> bool) -> Result<Prepared, String> {
     let evidence = scan::collect_evidence(program, all);
-    let mut p = Prepared { program_name: program.name.clone(), evidence: evidence.clone(), ..Default::default() };
+    let mut p = Prepared { program_name: program.name.clone(), evidence: evidence.clone(), mode: opts.mode, ..Default::default() };
     if opts.restore_point && !opts.dry_run {
         if restore_done.is_none() {
             *restore_done = make_restore_point(client, &format!("Wipely: remove {}", program.name), confirm_continue)?;
@@ -121,10 +130,49 @@ pub struct Committed {
 }
 
 /// Quarantines the chosen items.
-pub fn commit(client: &Client, prepared: &Prepared, selected: &[u32], restore: &Option<RestorePoint>, dry_run: bool) -> Result<Committed, String> {
-    let specs: Vec<ItemSpec> = prepared.scan.items.iter().filter(|i| selected.contains(&i.id) && i.selectable()).map(|i| ItemSpec { kind: i.kind, target: i.target.clone(), value: i.value.clone() }).collect();
+/// The items to quarantine: the selected ones that may go. A kept (shared) item goes only when the user
+/// unlocked it by hand and the scan mode is Advanced.
+pub fn selected_specs(prepared: &Prepared, selected: &[u32], unlocked: &[u32]) -> Vec<ItemSpec> {
+    prepared
+        .scan
+        .items
+        .iter()
+        .filter(|i| selected.contains(&i.id) && (i.selectable() || (unlocked.contains(&i.id) && i.unlockable(prepared.mode))))
+        .map(|i| ItemSpec { kind: i.kind, target: i.target.clone(), value: i.value.clone() })
+        .collect()
+}
+
+pub fn commit(client: &Client, prepared: &Prepared, selected: &[u32], unlocked: &[u32], restore: &Option<RestorePoint>, dry_run: bool) -> Result<Committed, String> {
+    let specs = selected_specs(prepared, selected, unlocked);
     match client.call(Request::Quarantine { program: prepared.program_name.clone(), restore_point: restore_text(restore), items: specs, dry_run })? {
         Response::Quarantine { session_id, results, reboot_needed } => Ok(Committed { session_id, results, reboot_needed }),
         r => Err(err(r)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan::{Confidence, Kind};
+
+    fn kept(id: u32) -> Item {
+        Item { id, kind: Kind::Dir, target: format!("C:\\x\\{}", id), value: None, size: 0, confidence: Confidence::Medium, reason: String::new(), shared_kept: true, user_data: false, shared_with: "Other".into(), shared_similar: false }
+    }
+
+    #[test]
+    fn a_kept_item_unlocks_in_advanced_mode_only() {
+        let k = kept(1);
+        assert!(k.unlockable(Mode::Advanced));
+        assert!(!k.unlockable(Mode::Moderate));
+        assert!(!k.unlockable(Mode::Safe));
+        let mut p = Prepared { mode: Mode::Advanced, ..Default::default() };
+        p.scan.items = vec![kept(1)];
+        assert!(selected_specs(&p, &[1], &[]).is_empty(), "ticked but never unlocked: stays");
+        assert_eq!(selected_specs(&p, &[1], &[1]).len(), 1, "unlocked by hand in Advanced");
+        p.mode = Mode::Moderate;
+        assert!(selected_specs(&p, &[1], &[1]).is_empty(), "other modes keep it locked even if asked");
+        let mut drv = kept(2);
+        drv.kind = Kind::Driver;
+        assert!(!drv.unlockable(Mode::Advanced));
     }
 }

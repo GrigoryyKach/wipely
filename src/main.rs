@@ -26,10 +26,12 @@ fn main() -> eframe::Result<()> {
 
     // Headless test modes: no window.
     if let Some(name) = arg_value(&args, "--scenario") {
+        wipely::log::set_role("scenario");
         let report = arg_value(&args, "--report").unwrap_or_else(|| format!("{}.json", name));
         std::process::exit(wipely::scenario::run_scenario(&name, std::path::Path::new(&report)));
     }
     if let Some(path) = arg_value(&args, "--dry-run-report") {
+        wipely::log::set_role("dry-report");
         let names: Vec<String> = args.windows(2).filter(|w| w[0] == "--program").map(|w| w[1].clone()).collect();
         let limit = arg_value(&args, "--limit").and_then(|l| l.parse().ok()).unwrap_or(12);
         std::process::exit(wipely::scenario::host_report(std::path::Path::new(&path), &names, limit));

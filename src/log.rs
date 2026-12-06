@@ -3,14 +3,30 @@
 use crate::util::{format_utc, now_secs};
 use std::io::Write;
 
+static ROLE: std::sync::Mutex<&'static str> = std::sync::Mutex::new("ui");
+
+/// Which process writes the lines: "ui", "helper", "scenario" (Sandbox tests) or "test".
+pub fn set_role(role: &'static str) {
+    if let Ok(mut r) = ROLE.lock() {
+        *r = role;
+    }
+}
+
 pub fn line(level: &str, msg: &str) {
+    // Unit tests never write into the real ProgramData.
+    #[cfg(test)]
+    {
+        crate::paths::test_init();
+        set_role("test");
+    }
+    let role = ROLE.lock().map(|r| *r).unwrap_or("ui");
     let dir = crate::paths::logs_dir();
     let _ = std::fs::create_dir_all(&dir);
     let now = now_secs();
     let ts = format_utc(now);
     let file = dir.join(format!("wipely-{}.log", &ts[..10]));
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
-        let _ = writeln!(f, "{} [{}] {}", ts, level, msg.replace(['\r', '\n'], " "));
+        let _ = writeln!(f, "{} [{}] [{}] {}", ts, level, role, msg.replace(['\r', '\n'], " "));
     }
 }
 

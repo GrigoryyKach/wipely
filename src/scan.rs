@@ -79,6 +79,12 @@ pub struct Item {
     pub shared_kept: bool,
     /// A file with a user-data extension: never pre-selected.
     pub user_data: bool,
+    /// The other program that keeps it (`shared_kept`), by name.
+    #[serde(default)]
+    pub shared_with: String,
+    /// Kept only because its name is similar to another program's, not because it is really shared.
+    #[serde(default)]
+    pub shared_similar: bool,
 }
 
 impl Item {
@@ -87,6 +93,10 @@ impl Item {
     }
     pub fn selectable(&self) -> bool {
         !self.shared_kept && self.kind != Kind::Driver
+    }
+    /// A kept item can be ticked by hand, after a confirmation, in Advanced mode only.
+    pub fn unlockable(&self, mode: Mode) -> bool {
+        self.shared_kept && self.kind != Kind::Driver && mode == Mode::Advanced
     }
     /// Pre-selection in a scan mode. Nothing below High in Safe, nothing Low ever, no user data, no shared items.
     pub fn preselected(&self, mode: Mode) -> bool {
@@ -342,14 +352,21 @@ impl<'a> Ctx<'a> {
         };
         let user_data = matches!(kind, Kind::File) && protect::is_user_data(target);
         self.next += 1;
-        self.items.push(Item { id: self.next, kind, target: target.to_string(), value: value.map(|s| s.to_string()), size, confidence: conf, reason, shared_kept: false, user_data });
+        self.items.push(Item { id: self.next, kind, target: target.to_string(), value: value.map(|s| s.to_string()), size, confidence: conf, reason, shared_kept: false, user_data, shared_with: String::new(), shared_similar: false });
         Some(self.items.len() - 1)
     }
 
-    fn mark_shared(&mut self, idx: usize, other: &Other) {
+    /// `similar`: kept only because the name resembles another program's; otherwise it really is that program's.
+    fn mark_shared(&mut self, idx: usize, other: &Other, similar: bool) {
         let it = &mut self.items[idx];
         it.shared_kept = true;
-        it.reason = format!("{} (shared with \"{}\", kept)", it.reason, other.name);
+        it.shared_similar = similar;
+        it.shared_with = other.name.clone();
+        it.reason = if similar {
+            format!("{}; the name is similar to another installed program (\"{}\"), so it isn't removed automatically", it.reason, other.name)
+        } else {
+            format!("{} (shared with \"{}\", kept)", it.reason, other.name)
+        };
     }
 }
 
@@ -419,7 +436,7 @@ fn scan_install_folder(cx: &mut Ctx) {
             let l = lc(l);
             !l.is_empty() && l != np && l.starts_with(&format!("{}\\", np))
         })) {
-            cx.mark_shared(idx, o);
+            cx.mark_shared(idx, o, false);
         }
     }
     // The vendor folder above the install folder.
@@ -447,7 +464,7 @@ fn vendor_folder_cleanup(cx: &mut Ctx, vendor: &Path, ours: &[String]) {
     let other = cx.others_for(&vs, true);
     if let Some(o) = other {
         if let Some(idx) = cx.add(Kind::Dir, &vs, None, Confidence::Low, "the publisher's folder".into()) {
-            cx.mark_shared(idx, o);
+            cx.mark_shared(idx, o, false);
         }
         return;
     }
@@ -516,7 +533,7 @@ fn scan_file_roots(cx: &mut Ctx) {
             if st == Strength::None {
                 continue;
             }
-            let shared = cx.other_matching_name(&n, st).or_else(|| cx.others_for(&ps, false));
+            let shared = cx.others_for(&ps, false).map(|o| (o, false)).or_else(|| cx.other_matching_name(&n, st).map(|o| (o, true)));
             let (conf, why) = match st {
                 Strength::Exact if publisher_ok => (Confidence::Medium, format!("the folder name matches the program name, in {}", label)),
                 Strength::Exact => (Confidence::Low, format!("the folder name matches the name of a Microsoft program, in {}", label)),
@@ -526,8 +543,8 @@ fn scan_file_roots(cx: &mut Ctx) {
             // Medium needs the publisher not to be shared with other programs; otherwise it is only a guess.
             let conf = if conf == Confidence::Medium && cx.ev.others.iter().any(|o| publisher_ok && same_publisher(&o.publisher, &cx.ev.publisher) && name_strength(&n, &o.name) >= st) { Confidence::Low } else { conf };
             if let Some(idx) = cx.add(Kind::Dir, &ps, None, conf, why) {
-                if let Some(o) = shared {
-                    cx.mark_shared(idx, o);
+                if let Some((o, similar)) = shared {
+                    cx.mark_shared(idx, o, similar);
                 }
             }
         }
@@ -678,7 +695,7 @@ fn scan_registry(cx: &mut Ctx) {
                     let vfull = join_key(h, &path);
                     if let Some(o) = cx.others_for("", true) {
                         if let Some(idx) = cx.add(Kind::RegKey, &vfull, None, Confidence::Low, "the publisher's registry key".into()) {
-                            cx.mark_shared(idx, o);
+                            cx.mark_shared(idx, o, false);
                         }
                     } else if subs.len() == ours && vk.counts().1 == 0 {
                         cx.add(Kind::RegKey, &vfull, None, Confidence::Medium, "the publisher's key, empty once this program is removed".into());
@@ -694,7 +711,7 @@ fn scan_registry(cx: &mut Ctx) {
             let shared = cx.other_matching_name(&n, st);
             if let Some(idx) = cx.add(Kind::RegKey, &join_key(h, &path), None, conf, why.into()) {
                 if let Some(o) = shared {
-                    cx.mark_shared(idx, o);
+                    cx.mark_shared(idx, o, true);
                 }
             }
         }
@@ -1013,7 +1030,21 @@ mod tests {
     use super::*;
 
     fn item(conf: Confidence, shared: bool, user: bool) -> Item {
-        Item { id: 1, kind: Kind::File, target: "C:\\x\\a".into(), value: None, size: 0, confidence: conf, reason: String::new(), shared_kept: shared, user_data: user }
+        Item { id: 1, kind: Kind::File, target: "C:\\x\\a".into(), value: None, size: 0, confidence: conf, reason: String::new(), shared_kept: shared, user_data: user, shared_with: String::new(), shared_similar: false }
+    }
+
+    #[test]
+    fn similar_names_and_real_sharing_are_worded_differently() {
+        let ev = Evidence::default();
+        let mut cx = Ctx { ev: &ev, items: vec![item(Confidence::Medium, false, false), item(Confidence::Medium, false, false)], next: 2, install: None, notes: vec![] };
+        let other = Other { name: "The Bazaar".into(), ..Default::default() };
+        cx.mark_shared(0, &other, true);
+        cx.mark_shared(1, &other, false);
+        assert!(cx.items[0].shared_kept && cx.items[0].shared_similar);
+        assert!(cx.items[0].reason.contains("name is similar to another installed program"));
+        assert!(cx.items[1].shared_kept && !cx.items[1].shared_similar);
+        assert!(cx.items[1].reason.contains("shared with"));
+        assert_eq!(cx.items[0].shared_with, "The Bazaar");
     }
 
     #[test]

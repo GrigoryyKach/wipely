@@ -21,6 +21,8 @@ pub struct Config {
     /// Reserved for install tracking (W3).
     pub track_installs: bool,
     pub first_run_done: bool,
+    /// The user opted in to more than one restore point per day (sets a Windows value through the helper).
+    pub allow_multi_restore: bool,
 }
 
 impl Default for Config {
@@ -37,6 +39,7 @@ impl Default for Config {
             check_updates: true,
             track_installs: true,
             first_run_done: false,
+            allow_multi_restore: false,
         }
     }
 }
