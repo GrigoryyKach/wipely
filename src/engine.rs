@@ -541,6 +541,10 @@ fn remove_one(s: &mut Session, it: &ItemSpec, dry: bool) -> Result<(String, Stri
     match it.kind {
         Kind::Dir | Kind::File | Kind::Shortcut => {
             protect::check_path(&it.target).map_err(|e| format!("protected: {}", e))?;
+            // The uninstaller often removes its own files: a missing target is fine, not a failure.
+            if !Path::new(&it.target).exists() {
+                return Ok(("already removed".into(), "already removed by the uninstaller".into(), 0));
+            }
             if dry {
                 let size = if Path::new(&it.target).is_dir() { crate::programs::dir_size(Path::new(&it.target), 200_000) } else { std::fs::metadata(&it.target).map(|m| m.len()).unwrap_or(0) };
                 return Ok(("would be quarantined".into(), String::new(), size));

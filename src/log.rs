@@ -1,6 +1,6 @@
 //! The action log: one line per action in `%ProgramData%\Wipely\Logs\wipely-YYYY-MM-DD.log`.
 
-use crate::util::{format_utc, now_secs};
+use crate::util::{format_rfc3339, format_utc, local_offset_secs, now_secs};
 use std::io::Write;
 
 static ROLE: std::sync::Mutex<&'static str> = std::sync::Mutex::new("ui");
@@ -23,8 +23,9 @@ pub fn line(level: &str, msg: &str) {
     let dir = crate::paths::logs_dir();
     let _ = std::fs::create_dir_all(&dir);
     let now = now_secs();
-    let ts = format_utc(now);
-    let file = dir.join(format!("wipely-{}.log", &ts[..10]));
+    let ts = format_rfc3339(now, local_offset_secs(now as i64));
+    let day = format_utc(now);
+    let file = dir.join(format!("wipely-{}.log", &day[..10]));
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
         let _ = writeln!(f, "{} [{}] [{}] {}", ts, level, role, msg.replace(['\r', '\n'], " "));
     }
@@ -59,5 +60,5 @@ pub fn tail(max: usize) -> Vec<String> {
         }
     }
     let skip = out.len().saturating_sub(max);
-    out.split_off(skip)
+    out.split_off(skip).into_iter().map(|l| crate::util::localize_log_line(&l)).collect()
 }

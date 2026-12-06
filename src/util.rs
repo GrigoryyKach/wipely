@@ -80,6 +80,77 @@ pub fn format_utc(secs: u64) -> String {
     format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", y, m, d, rem / 3600, (rem % 3600) / 60, rem % 60)
 }
 
+/// Seconds since the epoch for a civil UTC date and time.
+pub fn unix_from_civil(y: i64, m: i64, d: i64, hh: i64, mm: i64, ss: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    days * 86400 + hh * 3600 + mm * 60 + ss
+}
+
+/// The local-time offset from UTC, in seconds, at the moment `unix` (the Windows time-zone rules, DST included).
+pub fn local_offset_secs(unix: i64) -> i64 {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::Time::SystemTimeToTzSpecificLocalTime;
+    let secs = unix.max(0) as u64;
+    let civil = format_utc(secs);
+    let n = |a: usize, b: usize| civil[a..b].parse::<u16>().unwrap_or(0);
+    let utc = SYSTEMTIME { wYear: n(0, 4), wMonth: n(5, 7), wDay: n(8, 10), wHour: n(11, 13), wMinute: n(14, 16), wSecond: n(17, 19), wDayOfWeek: 0, wMilliseconds: 0 };
+    let mut local: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    if unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) } == 0 {
+        return 0;
+    }
+    unix_from_civil(local.wYear as i64, local.wMonth as i64, local.wDay as i64, local.wHour as i64, local.wMinute as i64, local.wSecond as i64) - unix_from_civil(utc.wYear as i64, utc.wMonth as i64, utc.wDay as i64, utc.wHour as i64, utc.wMinute as i64, utc.wSecond as i64)
+}
+
+/// `2026-12-06 14:20:30` in local time.
+pub fn format_local(unix: u64) -> String {
+    format_utc((unix as i64 + local_offset_secs(unix as i64)).max(0) as u64)
+}
+
+/// RFC 3339 with an offset: `2026-12-06T14:20:30+02:00`.
+pub fn format_rfc3339(unix: u64, offset: i64) -> String {
+    let t = format_utc((unix as i64 + offset).max(0) as u64).replacen(' ', "T", 1);
+    let a = offset.abs();
+    format!("{}{}{:02}:{:02}", t, if offset < 0 { '-' } else { '+' }, a / 3600, (a % 3600) / 60)
+}
+
+/// Reads `2026-12-06T14:20:30+02:00`, `...Z`, or the old zone-less `2026-12-06 12:20:30` (taken as UTC).
+pub fn parse_log_time(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 19 || !(b[10] == b' ' || b[10] == b'T') {
+        return None;
+    }
+    let num = |a: usize, e: usize| s.get(a..e)?.parse::<i64>().ok();
+    let t = unix_from_civil(num(0, 4)?, num(5, 7)?, num(8, 10)?, num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    let rest = &s[19..];
+    let off = match rest.as_bytes().first() {
+        Some(b'+') | Some(b'-') if rest.len() >= 6 => {
+            let sign = if rest.starts_with('-') { -1 } else { 1 };
+            sign * (rest.get(1..3)?.parse::<i64>().ok()? * 3600 + rest.get(4..6)?.parse::<i64>().ok()? * 60)
+        }
+        _ => 0,
+    };
+    Some(t - off)
+}
+
+/// Rewrites the timestamp at the start of a log line to local time (a fixed `offset` for tests).
+pub fn localize_log_line_with(line: &str, offset: impl Fn(i64) -> i64) -> String {
+    let end = line.find(' ').map(|i| if line.as_bytes().get(10) == Some(&b' ') { line[11..].find(' ').map(|j| 11 + j).unwrap_or(i) } else { i }).unwrap_or(0);
+    match line.get(..end).and_then(parse_log_time) {
+        Some(t) => format!("{}{}", format_utc((t + offset(t)).max(0) as u64), &line[end..]),
+        None => line.to_string(),
+    }
+}
+
+pub fn localize_log_line(line: &str) -> String {
+    localize_log_line_with(line, local_offset_secs)
+}
+
 /// Random lowercase hex of `n` bytes from the system generator.
 pub fn random_hex(n: usize) -> String {
     use windows_sys::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
@@ -125,6 +196,20 @@ mod tests {
     fn utc_format() {
         assert_eq!(format_utc(0), "1970-01-01 00:00:00");
         assert_eq!(format_utc(1_700_000_000), "2023-11-14 22:13:20");
+    }
+
+    #[test]
+    fn log_times_are_unambiguous_and_shown_in_local_time() {
+        let t = unix_from_civil(2026, 12, 6, 12, 20, 30) as u64;
+        assert_eq!(format_utc(t), "2026-12-06 12:20:30");
+        assert_eq!(format_rfc3339(t, 7200), "2026-12-06T14:20:30+02:00");
+        assert_eq!(format_rfc3339(t, -5 * 3600), "2026-12-06T07:20:30-05:00");
+        assert_eq!(parse_log_time("2026-12-06T14:20:30+02:00"), Some(t as i64));
+        assert_eq!(parse_log_time("2026-12-06T12:20:30Z"), Some(t as i64));
+        assert_eq!(parse_log_time("2026-12-06 12:20:30"), Some(t as i64), "old lines have no zone: UTC");
+        assert_eq!(localize_log_line_with("2026-12-06 12:20:30 [INFO] helper started", |_| 7200), "2026-12-06 14:20:30 [INFO] helper started");
+        assert_eq!(localize_log_line_with("2026-12-06T14:20:30+02:00 [INFO] [ui] x y", |_| 7200), "2026-12-06 14:20:30 [INFO] [ui] x y");
+        assert_eq!(localize_log_line_with("not a log line", |_| 7200), "not a log line");
     }
 
     #[test]

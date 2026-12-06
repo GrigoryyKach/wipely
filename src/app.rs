@@ -1721,7 +1721,7 @@ impl App {
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let size: u64 = m.items.iter().map(|i| i.size).sum();
-                            theme::meta(ui, &format!("{} · {} · {}", format_utc(m.created), s.q_items.replace("{n}", &m.items.len().to_string()), human_size(size)), p);
+                            theme::meta(ui, &format!("{} · {} · {}", wipely::util::format_local(m.created), s.q_items.replace("{n}", &m.items.len().to_string()), human_size(size)), p);
                         });
                     });
                     if is_open {
