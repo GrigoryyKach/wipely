@@ -37,6 +37,12 @@ fn main() -> eframe::Result<()> {
         std::process::exit(wipely::scenario::host_report(std::path::Path::new(&path), &names, limit));
     }
 
+    if let Some(path) = arg_value(&args, "--cleaner-report") {
+        // Read-only analysis of the junk categories. Nothing is cleaned, emptied or purged in this mode.
+        wipely::log::set_role("dry-report");
+        std::process::exit(wipely::scenario::host_cleaner_report(std::path::Path::new(&path)));
+    }
+
     if args.iter().any(|a| a == "--icon-report") {
         // How many installed programs get a real icon (same lookup as the list).
         let all = wipely::programs::list_win32();

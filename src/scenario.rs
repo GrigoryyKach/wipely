@@ -12,6 +12,8 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+mod cleaner_sc;
+
 const VENDOR: &str = "WipelyTestlab";
 
 #[derive(Serialize, Default)]
@@ -598,6 +600,8 @@ pub fn run_scenario(name: &str, report: &Path) -> i32 {
         "regfile_live" => sc_regfile_live(),
         "restore_point" => sc_restore_point(),
         "neighbour_survives" => sc_neighbour(),
+        "cleaner_all" => cleaner_sc::sc_cleaner_all(),
+        "cleaner_links" => cleaner_sc::sc_cleaner_links(),
         other => {
             let mut r = Report::new(other);
             r.check("known scenario", false, "unknown scenario name");
@@ -616,6 +620,12 @@ pub fn run_scenario(name: &str, report: &Path) -> i32 {
     }
     let _ = std::fs::write(report, json);
     if rep.passed { 0 } else { 1 }
+}
+
+/// Analysis-only report of the junk categories for the host. The report must be written under the temp folder,
+/// holds sizes and counts but no user paths, and no cleaning function is reachable from here.
+pub fn host_cleaner_report(path: &Path) -> i32 {
+    cleaner_sc::host_cleaner_report(path)
 }
 
 // ───────────────────────── host report (read-only) ─────────────────────────

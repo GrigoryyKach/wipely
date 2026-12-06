@@ -1,12 +1,12 @@
 # Wipely
 
-A deep uninstaller for Windows. Pick a program, let its own uninstaller run, then review every trace it left behind: folders, shortcuts, registry keys, services, scheduled tasks, firewall rules, shell extensions. Nothing is deleted outright; everything goes to a quarantine you can restore from.
+A deep uninstaller and junk cleaner for Windows. Pick a program, let its own uninstaller run, then review every trace it left behind: folders, shortcuts, registry keys, services, scheduled tasks, firewall rules, shell extensions. Uninstall leftovers never go straight to deletion; they go to a quarantine you can restore from. The junk cleaner deletes caches and temporary files directly and says so before it starts.
 
 **Windows only** (Windows 10 21H2 and 11, x64). Written in Rust with eframe/egui.
 
 The look is the NIMVORO suite base: a graphite ramp in light and dark, IBM Plex Sans and Plex Mono (bundled, SIL Open Font License), hairlines instead of shadows and one green accent.
 
-This is version 0.1.0: the uninstaller part. The junk cleaner and install tracking are planned and are shown as "coming soon" in the window.
+This is version 0.2.0: the uninstaller and the junk cleaner. Install tracking is planned and is shown as "coming soon" in the window.
 
 ## What it does
 
@@ -17,6 +17,25 @@ This is version 0.1.0: the uninstaller part. The junk cleaner and install tracki
 - **Restore point.** Before a removal, a System Restore point is offered (ticked by default, can be unticked per removal). If Windows skips it or System Restore is off, the app says so and asks before it continues.
 - **Dry run.** A mode that shows exactly what would be removed and changes nothing.
 - **Batch.** Tick several programs and remove them one after another with a single restore point and a single administrator prompt.
+
+## Junk cleaner
+
+Analyse first, then clean. The analysis only reads. Each category shows its size, file count, a description and a safety level, and expands to the folders and the biggest files in it.
+
+- **Safe (ticked by default):** your temporary files and `Windows\Temp` (files older than 24 hours, files in use skipped), thumbnail and icon cache, Windows Error Reporting reports, crash dumps (`MEMORY.DMP` comes with a size warning), Windows logs older than 30 days (CBS and DISM logs are left alone while Windows is servicing), the Delivery Optimization cache, the Recycle Bin (per drive) and the DirectX shader cache.
+- **Moderate (not ticked):** browser caches (Edge, Chrome, Brave, Opera, Vivaldi, Firefox), a small list of app caches (Discord, Teams, Spotify, Slack) and Windows cleanup done by Windows itself through the official Disk Cleanup handlers (Windows Update cleanup, previous installations, temporary setup files, service pack cleanup), each shown with the handler's own description.
+- **Advanced (opt-in):** developer caches: npm, pnpm, Yarn, pip, Cargo registry, NuGet, Gradle and Maven. They are downloaded again when a project needs them.
+- **Large files** tab: the biggest files and folders of a drive. It is read-only; the only action is "Show in Explorer".
+
+How it stays safe:
+
+- **Cache folders only.** A browser rule can only end in `Cache`, `Code Cache`, `GPUCache`, `ShaderCache`, `GrShaderCache`, `DawnCache` or Firefox `cache2`. Cookies, history, passwords, sessions, local storage and form data are not reachable by any rule, and a test fails if one could be. A browser or app that is running is skipped and the window says so.
+- **Rules are data inside the exe** (`rules/cleaner.json`, embedded at build time). Nothing outside the exe can add a rule, and a rule that breaks the safety check is dropped at start.
+- **Paths are re-checked right before each deletion.** The root must be an allowed folder (never a drive root, the profile, Documents, Desktop, Downloads, Pictures, Program Files or an unlisted Windows folder), no junction or symlink may lead out of it (links are skipped, never followed), the file must still be a plain file that matches the rule (age, name filter), and it must not be in use. Files named like secrets (`.kdbx`, `.pst`, `.pem`, ...) are never taken.
+- **The helper never takes a free path.** It accepts a category id and, optionally, one of the folders it derived itself plus relative paths; it validates all of it again.
+- **Elevation only for the categories that need it.** Your own temp and app caches are cleaned without a UAC prompt. The Windows folders, system error reports and the Disk Cleanup handlers go through the helper with one prompt.
+- **Direct deletion.** The confirmation dialog says that these files are not quarantined and cannot be restored. Every run is logged in `%ProgramData%\Wipely\Logs`.
+- Optional notice "Remind me to clean every N weeks" on the Cleaner page (Settings). Nothing runs in the background.
 
 ## Safety
 
@@ -45,6 +64,7 @@ Command line:
 | `--theme dark\|light\|system`, `--lang en\|ru\|uk` | Override the settings for this run |
 | `--shot <dir> --prefix <p>` | With `--demo`: save screenshots of the main screens and exit |
 | `--dry-run-report <file> [--program <name>] [--limit <n>]` | Read-only scan of installed programs; writes a text report with user paths anonymised |
+| `--cleaner-report <file>` | Read-only analysis of the junk categories (sizes and counts, no paths); the file must be under `%TEMP%`; nothing is cleaned |
 | `--scenario <name> --report <file>` | A test scenario (real removals); **refuses to run outside Windows Sandbox** |
 
 `WIPELY_DATA_DIR` and `WIPELY_CONFIG_DIR` move the data and the settings (used by tests).

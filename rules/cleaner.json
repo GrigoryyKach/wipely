@@ -1,0 +1,771 @@
+{
+ "version": 1,
+ "categories": [
+  {
+   "id": "user_temp",
+   "kind": "files",
+   "group": "windows",
+   "level": "safe",
+   "needs_admin": false,
+   "paths": [
+    "%TEMP%"
+   ],
+   "min_age_hours": 24,
+   "en": {
+    "name": "Your temporary files",
+    "desc": "Files in your Temp folder that are older than 24 hours. Files in use are skipped."
+   },
+   "ru": {
+    "name": "Ваши временные файлы",
+    "desc": "Файлы в вашей папке Temp старше 24 часов. Файлы, которые используются, пропускаются."
+   },
+   "uk": {
+    "name": "Ваші тимчасові файли",
+    "desc": "Файли у вашій теці Temp, старші за 24 години. Файли, що використовуються, пропускаються."
+   }
+  },
+  {
+   "id": "win_temp",
+   "kind": "files",
+   "group": "windows",
+   "level": "safe",
+   "needs_admin": true,
+   "paths": [
+    "%WINDIR%\\Temp"
+   ],
+   "min_age_hours": 24,
+   "en": {
+    "name": "Windows temporary files",
+    "desc": "Files in the Windows Temp folder that are older than 24 hours. Needs administrator permission."
+   },
+   "ru": {
+    "name": "Временные файлы Windows",
+    "desc": "Файлы в папке Windows\\Temp старше 24 часов. Нужны права администратора."
+   },
+   "uk": {
+    "name": "Тимчасові файли Windows",
+    "desc": "Файли в теці Windows\\Temp, старші за 24 години. Потрібні права адміністратора."
+   }
+  },
+  {
+   "id": "thumbnails",
+   "kind": "files",
+   "group": "windows",
+   "level": "safe",
+   "needs_admin": false,
+   "paths": [
+    "%LOCALAPPDATA%\\Microsoft\\Windows\\Explorer",
+    "%LOCALAPPDATA%\\IconCache.db"
+   ],
+   "include": [
+    "thumbcache_*.db",
+    "iconcache_*.db",
+    "IconCache.db"
+   ],
+   "recurse": false,
+   "en": {
+    "name": "Thumbnail and icon cache",
+    "desc": "Explorer rebuilds these pictures when needed. Files Explorer holds open stay until it restarts."
+   },
+   "ru": {
+    "name": "Кэш эскизов и значков",
+    "desc": "Проводник пересоздаст эти картинки при необходимости. Файлы, занятые Проводником, останутся до его перезапуска."
+   },
+   "uk": {
+    "name": "Кеш ескізів і піктограм",
+    "desc": "Провідник відтворить ці зображення за потреби. Файли, зайняті Провідником, залишаться до його перезапуску."
+   }
+  },
+  {
+   "id": "wer_user",
+   "kind": "files",
+   "group": "windows",
+   "level": "safe",
+   "needs_admin": false,
+   "paths": [
+    "%LOCALAPPDATA%\\Microsoft\\Windows\\WER\\ReportArchive",
+    "%LOCALAPPDATA%\\Microsoft\\Windows\\WER\\ReportQueue",
+    "%LOCALAPPDATA%\\Microsoft\\Windows\\WER\\Temp"
+   ],
+   "en": {
+    "name": "Error reports (yours)",
+    "desc": "Windows Error Reporting reports of your programs."
+   },
+   "ru": {
+    "name": "Отчёты об ошибках (ваши)",
+    "desc": "Отчёты службы отчётов об ошибках Windows для ваших программ."
+   },
+   "uk": {
+    "name": "Звіти про помилки (ваші)",
+    "desc": "Звіти служби звітів про помилки Windows для ваших програм."
+   }
+  },
+  {
+   "id": "wer_system",
+   "kind": "files",
+   "group": "windows",
+   "level": "safe",
+   "needs_admin": true,
+   "paths": [
+    "%PROGRAMDATA%\\Microsoft\\Windows\\WER\\ReportArchive",
+    "%PROGRAMDATA%\\Microsoft\\Windows\\WER\\ReportQueue",
+    "%PROGRAMDATA%\\Microsoft\\Windows\\WER\\Temp"
+   ],
+   "en": {
+    "name": "Error reports (system)",
+    "desc": "Windows Error Reporting reports of the whole PC. Needs administrator permission."
+   },
+   "ru": {
+    "name": "Отчёты об ошибках (система)",
+    "desc": "Отчёты об ошибках всего компьютера. Нужны права администратора."
+   },
+   "uk": {
+    "name": "Звіти про помилки (система)",
+    "desc": "Звіти про помилки всього комп'ютера. Потрібні права адміністратора."
+   }
+  },
+  {
+   "id": "crash_user",
+   "kind": "files",
+   "group": "windows",
+   "level": "safe",
+   "needs_admin": false,
+   "paths": [
+    "%LOCALAPPDATA%\\CrashDumps"
+   ],
+   "en": {
+    "name": "Crash dumps (yours)",
+    "desc": "Memory dumps that programs left in your profile after a crash."
+   },
+   "ru": {
+    "name": "Дампы сбоев (ваши)",
+    "desc": "Дампы памяти, которые программы оставили в вашем профиле после сбоя."
+   },
+   "uk": {
+    "name": "Дампи збоїв (ваші)",
+    "desc": "Дампи пам'яті, які програми залишили у вашому профілі після збою."
+   }
+  },
+  {
+   "id": "crash_system",
+   "kind": "files",
+   "group": "windows",
+   "level": "safe",
+   "needs_admin": true,
+   "paths": [
+    "%WINDIR%\\Minidump",
+    "%WINDIR%\\MEMORY.DMP"
+   ],
+   "en": {
+    "name": "Crash dumps (system)",
+    "desc": "Minidumps and the full memory dump MEMORY.DMP. Needs administrator permission.",
+    "warn": "MEMORY.DMP can be several gigabytes. Keep it if you are investigating a blue screen."
+   },
+   "ru": {
+    "name": "Дампы сбоев (система)",
+    "desc": "Мини-дампы и полный дамп памяти MEMORY.DMP. Нужны права администратора.",
+    "warn": "MEMORY.DMP может занимать несколько гигабайт. Оставьте его, если разбираетесь с синим экраном."
+   },
+   "uk": {
+    "name": "Дампи збоїв (система)",
+    "desc": "Мінідампи та повний дамп пам'яті MEMORY.DMP. Потрібні права адміністратора.",
+    "warn": "MEMORY.DMP може займати кілька гігабайтів. Залиште його, якщо розбираєтеся із синім екраном."
+   }
+  },
+  {
+   "id": "win_logs",
+   "kind": "files",
+   "group": "windows",
+   "level": "safe",
+   "needs_admin": true,
+   "paths": [
+    "%WINDIR%\\Logs"
+   ],
+   "min_age_hours": 720,
+   "exclude_dirs_when_running": {
+    "processes": [
+     "TiWorker.exe",
+     "TrustedInstaller.exe"
+    ],
+    "dirs": [
+     "CBS",
+     "DISM"
+    ]
+   },
+   "en": {
+    "name": "Old Windows logs",
+    "desc": "Logs in the Windows Logs folder older than 30 days. The CBS and DISM logs are kept while Windows is servicing. Needs administrator permission."
+   },
+   "ru": {
+    "name": "Старые журналы Windows",
+    "desc": "Журналы в папке Windows\\Logs старше 30 дней. Журналы CBS и DISM остаются, пока идёт обслуживание Windows. Нужны права администратора."
+   },
+   "uk": {
+    "name": "Старі журнали Windows",
+    "desc": "Журнали в теці Windows\\Logs, старші за 30 днів. Журнали CBS і DISM залишаються, поки триває обслуговування Windows. Потрібні права адміністратора."
+   }
+  },
+  {
+   "id": "delivery_opt",
+   "kind": "files",
+   "group": "windows",
+   "level": "safe",
+   "needs_admin": true,
+   "paths": [
+    "%WINDIR%\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\DeliveryOptimization\\Cache"
+   ],
+   "en": {
+    "name": "Delivery Optimization cache",
+    "desc": "Update files that Windows keeps to share with other PCs. Needs administrator permission."
+   },
+   "ru": {
+    "name": "Кэш оптимизации доставки",
+    "desc": "Файлы обновлений, которые Windows хранит для раздачи другим компьютерам. Нужны права администратора."
+   },
+   "uk": {
+    "name": "Кеш оптимізації доставки",
+    "desc": "Файли оновлень, які Windows зберігає для роздачі іншим комп'ютерам. Потрібні права адміністратора."
+   }
+  },
+  {
+   "id": "recycle",
+   "kind": "recycle",
+   "group": "windows",
+   "level": "safe",
+   "needs_admin": false,
+   "en": {
+    "name": "Recycle Bin",
+    "desc": "Everything in the Recycle Bin, shown per drive. This cannot be undone.",
+    "warn": "Emptying the Recycle Bin is permanent."
+   },
+   "ru": {
+    "name": "Корзина",
+    "desc": "Всё, что лежит в корзине, по дискам. Это нельзя отменить.",
+    "warn": "Очистка корзины необратима."
+   },
+   "uk": {
+    "name": "Кошик",
+    "desc": "Усе, що лежить у кошику, за дисками. Це не можна скасувати.",
+    "warn": "Очищення кошика незворотне."
+   }
+  },
+  {
+   "id": "dx_shader",
+   "kind": "files",
+   "group": "windows",
+   "level": "safe",
+   "needs_admin": false,
+   "paths": [
+    "%LOCALAPPDATA%\\D3DSCache",
+    "%LOCALAPPDATA%\\AMD\\DxCache",
+    "%LOCALAPPDATA%\\NVIDIA\\DXCache"
+   ],
+   "en": {
+    "name": "DirectX shader cache",
+    "desc": "Compiled shaders that games and programs rebuild when needed."
+   },
+   "ru": {
+    "name": "Кэш шейдеров DirectX",
+    "desc": "Скомпилированные шейдеры, которые игры и программы пересоздадут при необходимости."
+   },
+   "uk": {
+    "name": "Кеш шейдерів DirectX",
+    "desc": "Скомпільовані шейдери, які ігри та програми відтворять за потреби."
+   }
+  },
+  {
+   "id": "handlers",
+   "kind": "handlers",
+   "group": "windows",
+   "level": "moderate",
+   "needs_admin": true,
+   "handlers": [
+    "Update Cleanup",
+    "Previous Installations",
+    "Temporary Setup Files",
+    "Service Pack Cleanup"
+   ],
+   "en": {
+    "name": "Windows cleanup",
+    "desc": "Cleanup done by Windows itself, through the same handlers as Disk Cleanup. Each entry shows its own description. Needs administrator permission.",
+    "warn": "Removing previous installations makes it impossible to go back to the earlier Windows version."
+   },
+   "ru": {
+    "name": "Очистка Windows",
+    "desc": "Очистка средствами самой Windows, теми же обработчиками, что и в «Очистке диска». У каждого пункта своё описание. Нужны права администратора.",
+    "warn": "Удаление предыдущих установок делает невозможным возврат к прежней версии Windows."
+   },
+   "uk": {
+    "name": "Очищення Windows",
+    "desc": "Очищення засобами самої Windows, тими самими обробниками, що й у «Очищенні диска». Кожен пункт має власний опис. Потрібні права адміністратора.",
+    "warn": "Видалення попередніх установок унеможливлює повернення до попередньої версії Windows."
+   }
+  },
+  {
+   "id": "br_edge",
+   "kind": "files",
+   "group": "browser",
+   "level": "moderate",
+   "needs_admin": false,
+   "paths": [
+    "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\*\\Cache",
+    "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\*\\Code Cache",
+    "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\*\\GPUCache",
+    "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\*\\ShaderCache",
+    "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\ShaderCache",
+    "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\GrShaderCache",
+    "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\DawnCache"
+   ],
+   "running": [
+    "msedge.exe"
+   ],
+   "en": {
+    "name": "Edge cache",
+    "desc": "Cached web pages and scripts. Cookies, history, passwords and sessions are never touched. Skipped while Edge is running."
+   },
+   "ru": {
+    "name": "Кэш Edge",
+    "desc": "Сохранённые страницы и скрипты. Cookie, история, пароли и сеансы не затрагиваются. Пропускается, пока Edge запущен."
+   },
+   "uk": {
+    "name": "Кеш Edge",
+    "desc": "Збережені сторінки та скрипти. Cookie, історія, паролі й сеанси не зачіпаються. Пропускається, поки Edge запущено."
+   }
+  },
+  {
+   "id": "br_chrome",
+   "kind": "files",
+   "group": "browser",
+   "level": "moderate",
+   "needs_admin": false,
+   "paths": [
+    "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\*\\Cache",
+    "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\*\\Code Cache",
+    "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\*\\GPUCache",
+    "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\*\\ShaderCache",
+    "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\ShaderCache",
+    "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\GrShaderCache",
+    "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\DawnCache"
+   ],
+   "running": [
+    "chrome.exe"
+   ],
+   "en": {
+    "name": "Chrome cache",
+    "desc": "Cached web pages and scripts. Cookies, history, passwords and sessions are never touched. Skipped while Chrome is running."
+   },
+   "ru": {
+    "name": "Кэш Chrome",
+    "desc": "Сохранённые страницы и скрипты. Cookie, история, пароли и сеансы не затрагиваются. Пропускается, пока Chrome запущен."
+   },
+   "uk": {
+    "name": "Кеш Chrome",
+    "desc": "Збережені сторінки та скрипти. Cookie, історія, паролі й сеанси не зачіпаються. Пропускається, поки Chrome запущено."
+   }
+  },
+  {
+   "id": "br_brave",
+   "kind": "files",
+   "group": "browser",
+   "level": "moderate",
+   "needs_admin": false,
+   "paths": [
+    "%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data\\*\\Cache",
+    "%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data\\*\\Code Cache",
+    "%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data\\*\\GPUCache",
+    "%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data\\*\\ShaderCache",
+    "%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data\\ShaderCache",
+    "%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data\\GrShaderCache",
+    "%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data\\DawnCache"
+   ],
+   "running": [
+    "brave.exe"
+   ],
+   "en": {
+    "name": "Brave cache",
+    "desc": "Cached web pages and scripts. Cookies, history, passwords and sessions are never touched. Skipped while Brave is running."
+   },
+   "ru": {
+    "name": "Кэш Brave",
+    "desc": "Сохранённые страницы и скрипты. Cookie, история, пароли и сеансы не затрагиваются. Пропускается, пока Brave запущен."
+   },
+   "uk": {
+    "name": "Кеш Brave",
+    "desc": "Збережені сторінки та скрипти. Cookie, історія, паролі й сеанси не зачіпаються. Пропускається, поки Brave запущено."
+   }
+  },
+  {
+   "id": "br_vivaldi",
+   "kind": "files",
+   "group": "browser",
+   "level": "moderate",
+   "needs_admin": false,
+   "paths": [
+    "%LOCALAPPDATA%\\Vivaldi\\User Data\\*\\Cache",
+    "%LOCALAPPDATA%\\Vivaldi\\User Data\\*\\Code Cache",
+    "%LOCALAPPDATA%\\Vivaldi\\User Data\\*\\GPUCache",
+    "%LOCALAPPDATA%\\Vivaldi\\User Data\\*\\ShaderCache",
+    "%LOCALAPPDATA%\\Vivaldi\\User Data\\ShaderCache",
+    "%LOCALAPPDATA%\\Vivaldi\\User Data\\GrShaderCache",
+    "%LOCALAPPDATA%\\Vivaldi\\User Data\\DawnCache"
+   ],
+   "running": [
+    "vivaldi.exe"
+   ],
+   "en": {
+    "name": "Vivaldi cache",
+    "desc": "Cached web pages and scripts. Cookies, history, passwords and sessions are never touched. Skipped while Vivaldi is running."
+   },
+   "ru": {
+    "name": "Кэш Vivaldi",
+    "desc": "Сохранённые страницы и скрипты. Cookie, история, пароли и сеансы не затрагиваются. Пропускается, пока Vivaldi запущен."
+   },
+   "uk": {
+    "name": "Кеш Vivaldi",
+    "desc": "Збережені сторінки та скрипти. Cookie, історія, паролі й сеанси не зачіпаються. Пропускається, поки Vivaldi запущено."
+   }
+  },
+  {
+   "id": "br_opera",
+   "kind": "files",
+   "group": "browser",
+   "level": "moderate",
+   "needs_admin": false,
+   "paths": [
+    "%LOCALAPPDATA%\\Opera Software\\Opera Stable\\Cache",
+    "%LOCALAPPDATA%\\Opera Software\\Opera Stable\\Code Cache",
+    "%LOCALAPPDATA%\\Opera Software\\Opera Stable\\GPUCache",
+    "%LOCALAPPDATA%\\Opera Software\\Opera Stable\\ShaderCache"
+   ],
+   "running": [
+    "opera.exe"
+   ],
+   "en": {
+    "name": "Opera cache",
+    "desc": "Cached web pages and scripts. Cookies, history, passwords and sessions are never touched. Skipped while Opera is running."
+   },
+   "ru": {
+    "name": "Кэш Opera",
+    "desc": "Сохранённые страницы и скрипты. Cookie, история, пароли и сеансы не затрагиваются. Пропускается, пока Opera запущен."
+   },
+   "uk": {
+    "name": "Кеш Opera",
+    "desc": "Збережені сторінки та скрипти. Cookie, історія, паролі й сеанси не зачіпаються. Пропускається, поки Opera запущено."
+   }
+  },
+  {
+   "id": "br_firefox",
+   "kind": "files",
+   "group": "browser",
+   "level": "moderate",
+   "needs_admin": false,
+   "paths": [
+    "%LOCALAPPDATA%\\Mozilla\\Firefox\\Profiles\\*\\cache2"
+   ],
+   "running": [
+    "firefox.exe"
+   ],
+   "en": {
+    "name": "Firefox cache",
+    "desc": "Cached web pages. Cookies, history, passwords and sessions are never touched. Skipped while Firefox is running."
+   },
+   "ru": {
+    "name": "Кэш Firefox",
+    "desc": "Сохранённые страницы. Cookie, история, пароли и сеансы не затрагиваются. Пропускается, пока Firefox запущен."
+   },
+   "uk": {
+    "name": "Кеш Firefox",
+    "desc": "Збережені сторінки. Cookie, історія, паролі й сеанси не зачіпаються. Пропускається, поки Firefox запущено."
+   }
+  },
+  {
+   "id": "app_discord",
+   "kind": "files",
+   "group": "app",
+   "level": "moderate",
+   "needs_admin": false,
+   "paths": [
+    "%APPDATA%\\discord\\Cache",
+    "%APPDATA%\\discord\\Code Cache",
+    "%APPDATA%\\discord\\GPUCache"
+   ],
+   "running": [
+    "Discord.exe"
+   ],
+   "en": {
+    "name": "Discord cache",
+    "desc": "Temporary files that Discord downloads again. Skipped while Discord is running."
+   },
+   "ru": {
+    "name": "Кэш Discord",
+    "desc": "Временные файлы, которые Discord скачает снова. Пропускается, пока Discord запущен."
+   },
+   "uk": {
+    "name": "Кеш Discord",
+    "desc": "Тимчасові файли, які Discord завантажить знову. Пропускається, поки Discord запущено."
+   }
+  },
+  {
+   "id": "app_teams",
+   "kind": "files",
+   "group": "app",
+   "level": "moderate",
+   "needs_admin": false,
+   "paths": [
+    "%APPDATA%\\Microsoft\\Teams\\Cache",
+    "%APPDATA%\\Microsoft\\Teams\\Code Cache",
+    "%APPDATA%\\Microsoft\\Teams\\GPUCache",
+    "%APPDATA%\\Microsoft\\Teams\\tmp"
+   ],
+   "running": [
+    "Teams.exe"
+   ],
+   "en": {
+    "name": "Teams cache",
+    "desc": "Temporary files that Teams downloads again. Skipped while Teams is running."
+   },
+   "ru": {
+    "name": "Кэш Teams",
+    "desc": "Временные файлы, которые Teams скачает снова. Пропускается, пока Teams запущен."
+   },
+   "uk": {
+    "name": "Кеш Teams",
+    "desc": "Тимчасові файли, які Teams завантажить знову. Пропускається, поки Teams запущено."
+   }
+  },
+  {
+   "id": "app_spotify",
+   "kind": "files",
+   "group": "app",
+   "level": "moderate",
+   "needs_admin": false,
+   "paths": [
+    "%LOCALAPPDATA%\\Spotify\\Storage"
+   ],
+   "running": [
+    "Spotify.exe"
+   ],
+   "en": {
+    "name": "Spotify cache",
+    "desc": "Temporary files that Spotify downloads again. Skipped while Spotify is running."
+   },
+   "ru": {
+    "name": "Кэш Spotify",
+    "desc": "Временные файлы, которые Spotify скачает снова. Пропускается, пока Spotify запущен."
+   },
+   "uk": {
+    "name": "Кеш Spotify",
+    "desc": "Тимчасові файли, які Spotify завантажить знову. Пропускається, поки Spotify запущено."
+   }
+  },
+  {
+   "id": "app_slack",
+   "kind": "files",
+   "group": "app",
+   "level": "moderate",
+   "needs_admin": false,
+   "paths": [
+    "%APPDATA%\\Slack\\Cache",
+    "%APPDATA%\\Slack\\Code Cache",
+    "%APPDATA%\\Slack\\GPUCache"
+   ],
+   "running": [
+    "slack.exe"
+   ],
+   "en": {
+    "name": "Slack cache",
+    "desc": "Temporary files that Slack downloads again. Skipped while Slack is running."
+   },
+   "ru": {
+    "name": "Кэш Slack",
+    "desc": "Временные файлы, которые Slack скачает снова. Пропускается, пока Slack запущен."
+   },
+   "uk": {
+    "name": "Кеш Slack",
+    "desc": "Тимчасові файли, які Slack завантажить знову. Пропускається, поки Slack запущено."
+   }
+  },
+  {
+   "id": "dev_npm",
+   "kind": "files",
+   "group": "dev",
+   "level": "advanced",
+   "needs_admin": false,
+   "paths": [
+    "%LOCALAPPDATA%\\npm-cache",
+    "%APPDATA%\\npm-cache"
+   ],
+   "en": {
+    "name": "npm cache",
+    "desc": "Packages that npm downloads again when a project needs them. Paths: see the list."
+   },
+   "ru": {
+    "name": "Кэш npm",
+    "desc": "Пакеты, которые npm скачает снова, когда они понадобятся проекту. Пути: см. список."
+   },
+   "uk": {
+    "name": "Кеш npm",
+    "desc": "Пакети, які npm завантажить знову, коли вони знадобляться проєкту. Шляхи: див. список."
+   }
+  },
+  {
+   "id": "dev_pnpm",
+   "kind": "files",
+   "group": "dev",
+   "level": "advanced",
+   "needs_admin": false,
+   "paths": [
+    "%LOCALAPPDATA%\\pnpm\\store",
+    "%LOCALAPPDATA%\\pnpm-cache"
+   ],
+   "en": {
+    "name": "pnpm cache",
+    "desc": "Packages that pnpm downloads again when a project needs them. Paths: see the list."
+   },
+   "ru": {
+    "name": "Кэш pnpm",
+    "desc": "Пакеты, которые pnpm скачает снова, когда они понадобятся проекту. Пути: см. список."
+   },
+   "uk": {
+    "name": "Кеш pnpm",
+    "desc": "Пакети, які pnpm завантажить знову, коли вони знадобляться проєкту. Шляхи: див. список."
+   }
+  },
+  {
+   "id": "dev_yarn",
+   "kind": "files",
+   "group": "dev",
+   "level": "advanced",
+   "needs_admin": false,
+   "paths": [
+    "%LOCALAPPDATA%\\Yarn\\Cache"
+   ],
+   "en": {
+    "name": "Yarn cache",
+    "desc": "Packages that Yarn downloads again when a project needs them. Paths: see the list."
+   },
+   "ru": {
+    "name": "Кэш Yarn",
+    "desc": "Пакеты, которые Yarn скачает снова, когда они понадобятся проекту. Пути: см. список."
+   },
+   "uk": {
+    "name": "Кеш Yarn",
+    "desc": "Пакети, які Yarn завантажить знову, коли вони знадобляться проєкту. Шляхи: див. список."
+   }
+  },
+  {
+   "id": "dev_pip",
+   "kind": "files",
+   "group": "dev",
+   "level": "advanced",
+   "needs_admin": false,
+   "paths": [
+    "%LOCALAPPDATA%\\pip\\Cache"
+   ],
+   "en": {
+    "name": "pip cache",
+    "desc": "Packages that pip downloads again when a project needs them. Paths: see the list."
+   },
+   "ru": {
+    "name": "Кэш pip",
+    "desc": "Пакеты, которые pip скачает снова, когда они понадобятся проекту. Пути: см. список."
+   },
+   "uk": {
+    "name": "Кеш pip",
+    "desc": "Пакети, які pip завантажить знову, коли вони знадобляться проєкту. Шляхи: див. список."
+   }
+  },
+  {
+   "id": "dev_cargo",
+   "kind": "files",
+   "group": "dev",
+   "level": "advanced",
+   "needs_admin": false,
+   "paths": [
+    "%USERPROFILE%\\.cargo\\registry\\cache"
+   ],
+   "en": {
+    "name": "Cargo registry cache",
+    "desc": "Packages that Cargo registry downloads again when a project needs them. Paths: see the list."
+   },
+   "ru": {
+    "name": "Кэш Cargo registry",
+    "desc": "Пакеты, которые Cargo registry скачает снова, когда они понадобятся проекту. Пути: см. список."
+   },
+   "uk": {
+    "name": "Кеш Cargo registry",
+    "desc": "Пакети, які Cargo registry завантажить знову, коли вони знадобляться проєкту. Шляхи: див. список."
+   }
+  },
+  {
+   "id": "dev_nuget",
+   "kind": "files",
+   "group": "dev",
+   "level": "advanced",
+   "needs_admin": false,
+   "paths": [
+    "%LOCALAPPDATA%\\NuGet\\http-cache",
+    "%LOCALAPPDATA%\\NuGet\\v3-cache"
+   ],
+   "en": {
+    "name": "NuGet cache",
+    "desc": "Packages that NuGet downloads again when a project needs them. Paths: see the list."
+   },
+   "ru": {
+    "name": "Кэш NuGet",
+    "desc": "Пакеты, которые NuGet скачает снова, когда они понадобятся проекту. Пути: см. список."
+   },
+   "uk": {
+    "name": "Кеш NuGet",
+    "desc": "Пакети, які NuGet завантажить знову, коли вони знадобляться проєкту. Шляхи: див. список."
+   }
+  },
+  {
+   "id": "dev_gradle",
+   "kind": "files",
+   "group": "dev",
+   "level": "advanced",
+   "needs_admin": false,
+   "paths": [
+    "%USERPROFILE%\\.gradle\\caches"
+   ],
+   "en": {
+    "name": "Gradle cache",
+    "desc": "Packages that Gradle downloads again when a project needs them. Paths: see the list."
+   },
+   "ru": {
+    "name": "Кэш Gradle",
+    "desc": "Пакеты, которые Gradle скачает снова, когда они понадобятся проекту. Пути: см. список."
+   },
+   "uk": {
+    "name": "Кеш Gradle",
+    "desc": "Пакети, які Gradle завантажить знову, коли вони знадобляться проєкту. Шляхи: див. список."
+   }
+  },
+  {
+   "id": "dev_maven",
+   "kind": "files",
+   "group": "dev",
+   "level": "advanced",
+   "needs_admin": false,
+   "paths": [
+    "%USERPROFILE%\\.m2\\repository"
+   ],
+   "en": {
+    "name": "Maven cache",
+    "desc": "Packages that Maven downloads again when a project needs them. Paths: see the list.",
+    "warn": "Artifacts you installed locally with \"mvn install\" are not downloaded again. Keep this if you have any."
+   },
+   "ru": {
+    "name": "Кэш Maven",
+    "desc": "Пакеты, которые Maven скачает снова, когда они понадобятся проекту. Пути: см. список.",
+    "warn": "Артефакты, установленные локально через «mvn install», заново не скачиваются. Оставьте, если такие есть."
+   },
+   "uk": {
+    "name": "Кеш Maven",
+    "desc": "Пакети, які Maven завантажить знову, коли вони знадобляться проєкту. Шляхи: див. список.",
+    "warn": "Артефакти, встановлені локально через «mvn install», заново не завантажуються. Залиште, якщо такі є."
+   }
+  }
+ ]
+}

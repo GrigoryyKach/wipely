@@ -1,6 +1,9 @@
 //! Wipely core: everything except the window. The UI (`Wipely.exe`) and the elevated helper
 //! (`WipelyHelper.exe`) both link this crate, so the protection list and the engine are the same code.
 
+pub mod bigfiles;
+pub mod cleaner;
+pub mod diskclean;
 pub mod engine;
 pub mod flow;
 pub mod ipc;

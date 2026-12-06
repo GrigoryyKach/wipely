@@ -20,6 +20,8 @@ use wipely::quarantine::{self, Manifest, Status};
 use wipely::scan::{Confidence, Group, Item, Kind, Mode, ScanResult};
 use wipely::util::{format_utc, human_size, now_secs};
 
+mod cleaner_ui;
+
 pub const ACCENT: theme::Accent = theme::Accent::new(0x62d04f, 0x2e7d1c, 0x141415, 0xffffff);
 
 #[derive(Clone, Default)]
@@ -70,6 +72,11 @@ enum Msg {
     Deleted(Result<(), String>),
     /// The opt-in restore-point frequency was changed (or not): the wanted state and the outcome.
     MultiRestore(bool, Result<(), String>),
+    CleanAnalysis(cleaner_ui::Analysis),
+    CleanFiles(String, Result<(Vec<wipely::cleaner::FileHit>, u64), String>),
+    CleanStatus(String),
+    CleanDone(Vec<wipely::cleaner::CleanResult>, Vec<String>),
+    BigDone(wipely::bigfiles::Found),
 }
 
 struct Setup {
@@ -130,7 +137,7 @@ struct ShotDriver {
     done: Arc<std::sync::atomic::AtomicBool>,
 }
 
-const SHOT_STEPS: [&str; 6] = ["list", "setup", "review", "quarantine", "settings", "summary"];
+const SHOT_STEPS: [&str; 9] = ["list", "setup", "review", "quarantine", "settings", "summary", "cleaner", "cleaner-confirm", "large"];
 
 pub struct App {
     cfg: Config,
@@ -168,6 +175,7 @@ pub struct App {
     dirty: Option<f64>,
     shot: Option<ShotDriver>,
     intro: bool,
+    cl: cleaner_ui::CleanerUi,
 }
 
 fn s_of(lang: Lang) -> &'static S {
@@ -240,6 +248,7 @@ impl App {
             dirty,
             shot,
             intro,
+            cl: Default::default(),
         };
         app.reload(&cc.egui_ctx);
         app.refresh_quarantine();
@@ -370,6 +379,23 @@ impl App {
                         }
                         Err(e) => self.toast = Some((e, ctx.input(|i| i.time) + 4.0)),
                     }
+                }
+                Msg::CleanAnalysis(a) => self.finish_analysis(a),
+                Msg::CleanFiles(k, r) => {
+                    self.cl.files.insert(k, match r {
+                        Ok((l, n)) => cleaner_ui::FilesState::Ready(l, n),
+                        Err(e) => cleaner_ui::FilesState::Failed(e),
+                    });
+                }
+                Msg::CleanStatus(t) => {
+                    if self.cl.working.is_some() {
+                        self.cl.working = Some(t);
+                    }
+                }
+                Msg::CleanDone(r, e) => self.on_clean_done(ctx, r, e),
+                Msg::BigDone(f) => {
+                    self.cl.big.running = false;
+                    self.cl.big.found = Some(f);
                 }
                 Msg::Restored(res) => self.on_restored(ctx, res),
                 Msg::Deleted(res) => {
@@ -677,6 +703,24 @@ impl App {
                 "settings" => {
                     self.page = Page::Settings;
                 }
+                "cleaner" => {
+                    self.flow = Flow::None;
+                    self.page = Page::Cleaner;
+                    self.cl.tab = 0;
+                    self.cl.confirm = false;
+                    if self.cl.analysis.is_none() {
+                        self.start_analysis(ctx);
+                    }
+                    self.cl.open.insert("user_temp".into());
+                }
+                "cleaner-confirm" => {
+                    self.cl.confirm = true;
+                }
+                "large" => {
+                    self.cl.confirm = false;
+                    self.cl.tab = 1;
+                    self.start_big(ctx);
+                }
                 "summary" => {
                     self.page = Page::Uninstaller;
                     self.flow = Flow::Summary(Summary { moved: 21, failed: vec![], reboot: false, restore: "created (#412)".into(), dry: false, sessions: vec!["demo".into()], undone: None, working: false });
@@ -955,6 +999,10 @@ impl eframe::App for App {
             }
         }
 
+        if self.page == Page::Cleaner && self.cl.tab == 0 && self.cl.analysis.is_some() && !review_open {
+            egui::Panel::bottom("clean-bar").frame(Frame::new().fill(p.bg).inner_margin(Margin { left: 28, right: 28, top: 12, bottom: 14 })).show(ui, |ui| self.cleaner_bar(ui, &p));
+        }
+
         egui::CentralPanel::default().frame(Frame::new().fill(p.bg).inner_margin(Margin::symmetric(28, 22))).show(ui, |ui| {
             if let Flow::Review(_) = self.flow {
                 self.review_page(ui, &p, &ctx);
@@ -962,7 +1010,7 @@ impl eframe::App for App {
             }
             match self.page {
                 Page::Uninstaller => self.list_page(ui, &p, &ctx),
-                Page::Cleaner => self.soon_page(ui, &p, s.nav_cleaner, s.soon_cleaner),
+                Page::Cleaner => self.cleaner_page(ui, &p, &ctx),
                 Page::Tracked => self.soon_page(ui, &p, s.nav_tracked, s.soon_tracked),
                 Page::Quarantine => self.quarantine_page(ui, &p, &ctx),
                 Page::Settings => self.settings_page(ui, &p, &ctx),
@@ -970,6 +1018,9 @@ impl eframe::App for App {
         });
 
         self.dialogs(&ctx, &p);
+        if self.page == Page::Cleaner {
+            self.cleaner_dialogs(&ctx, &p);
+        }
         self.toasts(&ctx, &p);
     }
 }
@@ -1882,6 +1933,23 @@ impl App {
                             }
                         }
                     });
+                });
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(RichText::new(s.s_cl_reminder).font(theme::reg(14.0)).color(p.text));
+                    theme::hint(ui, s.s_cl_reminder_hint, p);
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let opts = [(0u32, s.cl_rem_off), (2, s.cl_rem_2), (4, s.cl_rem_4), (8, s.cl_rem_8)];
+                    let segs: Vec<theme::Seg> = opts.iter().map(|(_, l)| theme::Seg { label: l, icon: None }).collect();
+                    let sel = opts.iter().position(|(w, _)| *w == self.cfg.cleaner_reminder_weeks).unwrap_or(0);
+                    if let Some(i) = theme::segmented(ui, &segs, sel, p) {
+                        self.cfg.cleaner_reminder_weeks = opts[i].0;
+                        self.touch(ctx);
+                    }
                 });
             });
             ui.add_space(10.0);

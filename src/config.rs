@@ -23,6 +23,10 @@ pub struct Config {
     pub first_run_done: bool,
     /// The user opted in to more than one restore point per day (sets a Windows value through the helper).
     pub allow_multi_restore: bool,
+    /// Show a "time to clean" notice on the Cleaner page after this many weeks (0 = never). Nothing runs in the background.
+    pub cleaner_reminder_weeks: u32,
+    /// When the junk cleaner last ran (Unix seconds, 0 = never).
+    pub last_clean: u64,
 }
 
 impl Default for Config {
@@ -40,6 +44,8 @@ impl Default for Config {
             track_installs: true,
             first_run_done: false,
             allow_multi_restore: false,
+            cleaner_reminder_weeks: 0,
+            last_clean: 0,
         }
     }
 }

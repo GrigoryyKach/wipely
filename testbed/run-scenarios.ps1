@@ -83,8 +83,10 @@ $needs = @{
     'regfile_live'      = @()
     'restore_point'     = @()
     'neighbour_survives' = @()
+    'cleaner_all'       = @()
+    'cleaner_links'     = @()
 }
-$order = 'dry_run_nochange', 'undo_restores', 'msi_full', 'inno_leftovers', 'nsis_leftovers', 'forced_broken', 'batch_two', 'locked_file', 'helper_ipc', 'regfile_live', 'restore_point', 'neighbour_survives'
+$order = 'dry_run_nochange', 'undo_restores', 'msi_full', 'inno_leftovers', 'nsis_leftovers', 'forced_broken', 'batch_two', 'locked_file', 'helper_ipc', 'regfile_live', 'restore_point', 'neighbour_survives', 'cleaner_all', 'cleaner_links'
 if ($Only.Count -gt 0) { $order = $order | Where-Object { $Only -contains $_ } }
 
 Install-Garnet
@@ -95,7 +97,7 @@ foreach ($name in $order) {
     $report = Join-Path $Results "$name.json"
     Remove-Item $report -ErrorAction SilentlyContinue
     $p = Start-Process $wipely -ArgumentList '--scenario', $name, '--report', "`"$report`"" -PassThru -WindowStyle Hidden
-    if (-not $p.WaitForExit(300000)) {
+    if (-not $p.WaitForExit($(if ($name -eq 'cleaner_all') { 1500000 } else { 300000 }))) {
         Write-Host "scenario $name timed out"
         Stop-Process -Id $p.Id -Force
         $summary += [pscustomobject]@{ scenario = $name; passed = $false; note = 'timeout' }

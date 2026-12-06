@@ -30,6 +30,13 @@ pub enum Request {
     DeleteSession { session_id: String },
     /// Reserved for install tracking (W3).
     UsnSnapshot,
+    /// Cleans one junk category. Only a category id from the built-in rules is accepted; `root` must be one of the
+    /// folders the helper itself derives for it, `rels` are paths relative to that folder. Never a free path.
+    Clean { category: String, root: Option<String>, rels: Option<Vec<String>>, dry_run: bool },
+    /// Empties the Recycle Bin (Windows' own API).
+    CleanRecycle { dry_run: bool },
+    /// Runs Disk Cleanup handlers by name (allow-listed names only).
+    CleanHandlers { keys: Vec<String>, dry_run: bool },
     Shutdown,
 }
 
@@ -45,6 +52,7 @@ pub enum Response {
     Uninstall { run: UninstallRun },
     Quarantine { session_id: String, results: Vec<ItemResult>, reboot_needed: bool },
     Restore { results: Vec<RestoreResult> },
+    Cleaned { result: crate::cleaner::CleanResult },
 }
 
 const MAX_ITEMS: usize = 200_000;
@@ -106,7 +114,26 @@ pub fn validate(req: &Request) -> Result<(), String> {
                 return Err("bad session id".into());
             }
         }
-        Request::Ping | Request::ListPrograms | Request::UsnSnapshot | Request::Shutdown | Request::RestorePointStatus | Request::SetMultiRestore { .. } => {}
+        Request::Clean { category, rels, .. } => {
+            match crate::cleaner::rule(category) {
+                Some(r) if r.kind == crate::cleaner::Kind::Files => {}
+                _ => return Err("unknown cleaning category".into()),
+            }
+            if let Some(l) = rels {
+                if l.len() > MAX_ITEMS {
+                    return Err("too many files".into());
+                }
+                if let Some(bad) = l.iter().find(|r| !crate::cleaner::rel_ok(r)) {
+                    return Err(format!("not a relative path: {}", bad));
+                }
+            }
+        }
+        Request::CleanHandlers { keys, .. } => {
+            if keys.is_empty() || keys.len() > 8 || keys.iter().any(|k| !crate::cleaner::HANDLER_ALLOWLIST.contains(&k.as_str())) {
+                return Err("only the built-in Windows cleanup handlers can run".into());
+            }
+        }
+        Request::Ping | Request::CleanRecycle { .. } | Request::ListPrograms | Request::UsnSnapshot | Request::Shutdown | Request::RestorePointStatus | Request::SetMultiRestore { .. } => {}
     }
     Ok(())
 }
@@ -191,6 +218,24 @@ pub fn handle(st: &mut HelperState, req: Request) -> Response {
         },
         Request::DeleteSession { session_id } => match crate::quarantine::delete_session(&session_id) {
             Ok(()) => Response::Ok,
+            Err(message) => Response::Err { message },
+        },
+        Request::Clean { category, root, rels, dry_run } => {
+            let env = match &st.dirs {
+                Some(d) => crate::cleaner::Env::from_dirs(d),
+                None => crate::cleaner::Env::current(),
+            };
+            match crate::cleaner::clean(&env, &category, root.as_deref(), rels.as_deref(), now_secs(), &crate::cleaner::running_processes(), dry_run) {
+                Ok(result) => Response::Cleaned { result },
+                Err(message) => Response::Err { message },
+            }
+        }
+        Request::CleanRecycle { dry_run } => match crate::diskclean::recycle_empty(dry_run) {
+            Ok(result) => Response::Cleaned { result },
+            Err(message) => Response::Err { message },
+        },
+        Request::CleanHandlers { keys, dry_run } => match crate::diskclean::handlers_purge(&keys, dry_run) {
+            Ok(result) => Response::Cleaned { result },
             Err(message) => Response::Err { message },
         },
         Request::UsnSnapshot => Response::Err { message: "install tracking arrives in a later version".into() },
@@ -546,6 +591,33 @@ mod tests {
         let resp = Response::Err { message: "m".into() };
         let t = serde_json::to_string(&resp).unwrap();
         assert!(matches!(serde_json::from_str::<Response>(&t).unwrap(), Response::Err { .. }));
+    }
+
+    #[test]
+    fn clean_requests_accept_only_ids_and_relative_paths() {
+        let ok = |c: &str, rels: Option<Vec<&str>>| validate(&Request::Clean { category: c.into(), root: None, rels: rels.map(|v| v.into_iter().map(String::from).collect()), dry_run: true });
+        assert!(ok("user_temp", None).is_ok());
+        assert!(ok("user_temp", Some(vec!["a.tmp", r"sub\b.tmp"])).is_ok());
+        assert!(ok(r"C:\Windows", None).is_err());
+        assert!(ok("nope", None).is_err());
+        assert!(ok("recycle", None).is_err());
+        assert!(ok("handlers", None).is_err());
+        for bad in [r"..\x", r"C:\Windows\x", r"\\srv\s\x", r"a\..\b", "/abs"] {
+            assert!(ok("user_temp", Some(vec![bad])).is_err(), "{}", bad);
+        }
+        assert!(validate(&Request::CleanHandlers { keys: vec!["Update Cleanup".into()], dry_run: true }).is_ok());
+        assert!(validate(&Request::CleanHandlers { keys: vec!["Windows Defender".into()], dry_run: true }).is_err());
+        assert!(validate(&Request::CleanHandlers { keys: vec![], dry_run: true }).is_err());
+        let s = serde_json::to_string(&Request::Clean { category: "user_temp".into(), root: Some("x".into()), rels: None, dry_run: true }).unwrap();
+        assert!(matches!(serde_json::from_str::<Request>(&s).unwrap(), Request::Clean { .. }));
+    }
+
+    #[test]
+    fn a_folder_the_helper_did_not_derive_is_refused() {
+        crate::paths::test_init();
+        let mut st = HelperState::default();
+        let r = handle(&mut st, Request::Clean { category: "user_temp".into(), root: Some(r"C:\Windows\System32".into()), rels: None, dry_run: true });
+        assert!(matches!(r, Response::Err { .. }), "{:?}", r);
     }
 
     #[test]

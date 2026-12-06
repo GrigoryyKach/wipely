@@ -153,3 +153,89 @@ mod tests {
         }
     }
 }
+
+
+// ───────────────────────── cleaner ─────────────────────────
+
+use wipely::cleaner::{self, Category, FileHit, RootInfo};
+use wipely::diskclean::HandlerInfo;
+
+fn root(path: &str, mb: u64, files: u64) -> RootInfo {
+    RootInfo { path: path.into(), size: mb << 20, files, ..Default::default() }
+}
+
+fn cat(id: &str, roots: Vec<RootInfo>, blocked: Option<&str>) -> Category {
+    let r = cleaner::rule(id).expect("demo category exists");
+    let mut c = Category::from_rule(r);
+    c.roots = roots;
+    c.blocked = blocked.map(|s| s.to_string());
+    c.finish();
+    c
+}
+
+/// Invented analysis for screenshots: no real folder is read.
+pub fn cleaner_analysis() -> (Vec<Category>, Vec<HandlerInfo>) {
+    let l = "C:\\Users\\demo\\AppData\\Local";
+    let mut recycle = Category::from_rule(cleaner::rule("recycle").unwrap());
+    recycle.roots = vec![RootInfo { path: "C:\\".into(), size: 1_240 << 20, files: 86, ..Default::default() }, RootInfo { path: "D:\\".into(), size: 310 << 20, files: 12, ..Default::default() }];
+    recycle.finish();
+    let mut cats = vec![
+        cat("user_temp", vec![root(&format!("{}\\Temp", l), 842, 3_112)], None),
+        cat("win_temp", vec![root("C:\\Windows\\Temp", 215, 640)], None),
+        cat("thumbnails", vec![root(&format!("{}\\Microsoft\\Windows\\Explorer", l), 168, 14)], None),
+        cat("wer_user", vec![root(&format!("{}\\Microsoft\\Windows\\WER\\ReportArchive", l), 36, 22)], None),
+        cat("crash_user", vec![root(&format!("{}\\CrashDumps", l), 640, 5)], None),
+        cat("crash_system", vec![root("C:\\Windows\\Minidump", 92, 3), root("C:\\Windows\\MEMORY.DMP", 2_048, 1)], None),
+        cat("win_logs", vec![root("C:\\Windows\\Logs", 124, 380)], None),
+        cat("delivery_opt", vec![root("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\DeliveryOptimization\\Cache", 1_870, 212)], None),
+        recycle,
+        cat("dx_shader", vec![root(&format!("{}\\D3DSCache", l), 410, 96)], None),
+        cat("br_edge", vec![root(&format!("{}\\Microsoft\\Edge\\User Data\\Default\\Cache", l), 890, 2_410), root(&format!("{}\\Microsoft\\Edge\\User Data\\Default\\Code Cache", l), 74, 310)], None),
+        cat("br_chrome", vec![root(&format!("{}\\Google\\Chrome\\User Data\\Default\\Cache", l), 1_320, 4_020)], Some("chrome.exe")),
+        cat("br_firefox", vec![root(&format!("{}\\Mozilla\\Firefox\\Profiles\\k3x9.default\\cache2", l), 436, 1_870)], None),
+        cat("app_discord", vec![root("C:\\Users\\demo\\AppData\\Roaming\\discord\\Cache", 260, 780)], None),
+        cat("app_spotify", vec![root(&format!("{}\\Spotify\\Storage", l), 1_024, 430)], None),
+        cat("dev_npm", vec![root(&format!("{}\\npm-cache", l), 1_650, 18_400)], None),
+        cat("dev_cargo", vec![root("C:\\Users\\demo\\.cargo\\registry\\cache", 2_380, 960)], None),
+        cat("dev_gradle", vec![root("C:\\Users\\demo\\.gradle\\caches", 3_900, 24_000)], None),
+    ];
+    let h = |key: &str, name: &str, desc: &str, mb: u64| HandlerInfo { key: key.into(), name: name.into(), desc: desc.into(), size: mb << 20, ok: true, note: String::new() };
+    let handlers = vec![
+        h("Update Cleanup", "Windows Update Cleanup", "Windows keeps copies of all installed updates from Windows Update, even after installing newer versions of updates. Windows Update Cleanup deletes or compresses older versions of updates that are no longer needed.", 3_400),
+        h("Previous Installations", "Previous Windows installation(s)", "Files from a previous Windows installation. Files and folders that may conflict with the installation of Windows have been moved to folders named Windows.old.", 11_200),
+        h("Temporary Setup Files", "Setup Log Files", "Windows setup created log files. These files can help identify and troubleshoot problems that occurred during installation.", 18),
+    ];
+    let mut hc = Category::from_rule(cleaner::rule("handlers").unwrap());
+    hc.roots = handlers.iter().map(|h| RootInfo { path: h.name.clone(), size: h.size, files: 0, ..Default::default() }).collect();
+    hc.finish();
+    cats.insert(10, hc);
+    (cats, handlers)
+}
+
+/// A few invented file rows for the expanded view.
+pub fn cleaner_files() -> Vec<FileHit> {
+    [("etilqs_4f19b2c3.tmp", 212u64 << 20), ("Setup Log 2026-11-20 #001.txt", 96 << 20), ("chrome_installer.exe", 74 << 20), ("MSI3f2a1.tmp", 41 << 20), ("dotnet-install-cache.zip", 22 << 20)]
+        .iter()
+        .map(|(n, s)| FileHit { rel: (*n).into(), size: *s, modified: 0 })
+        .collect()
+}
+
+pub fn big_found() -> wipely::bigfiles::Found {
+    use wipely::bigfiles::{Entry, Found};
+    let e = |p: &str, mb: u64| Entry { path: p.into(), size: mb << 20 };
+    Found {
+        files: vec![
+            e("C:\\Users\\demo\\Videos\\holiday-2025-raw.mkv", 8_420),
+            e("C:\\Games\\Starfall\\data\\assets.pak", 6_120),
+            e("C:\\hiberfil.sys", 6_000),
+            e("C:\\Users\\demo\\Downloads\\Win11_ISO.iso", 5_300),
+            e("C:\\pagefile.sys", 4_096),
+            e("D:\\Backups\\laptop-2026-10.vhdx", 3_900),
+            e("C:\\Users\\demo\\AppData\\Local\\Docker\\wsl\\data\\ext4.vhdx", 3_650),
+        ],
+        folders: vec![e("C:\\Users\\demo", 61_300), e("C:\\Games", 38_200), e("C:\\Windows", 24_500), e("C:\\Program Files", 19_800), e("C:\\Users\\demo\\AppData", 15_400), e("C:\\ProgramData", 4_100)],
+        scanned_files: 612_340,
+        scanned_bytes: 214 << 30,
+        cancelled: false,
+    }
+}
