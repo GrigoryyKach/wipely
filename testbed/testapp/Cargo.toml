@@ -1,0 +1,18 @@
+[package]
+name = "wipely_test_app"
+version = "1.0.0"
+edition = "2024"
+description = "A dummy application used only by the Wipely test bed"
+
+[[bin]]
+name = "WipelyTestApp"
+path = "src/main.rs"
+
+[dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Services", "Win32_System_Registry", "Win32_Security"] }
+
+[profile.release]
+opt-level = "s"
+strip = true
+lto = true
+panic = "abort"

@@ -1,0 +1,31 @@
+<!-- Windows Sandbox configuration for the Wipely test bed. run-sandbox.ps1 fills in the three host paths
+     (the placeholders in double braces) and writes the result to testbed\out\run.wsb. -->
+<Configuration>
+  <VGpu>Disable</VGpu>
+  <Networking>Disable</Networking>
+  <AudioInput>Disable</AudioInput>
+  <VideoInput>Disable</VideoInput>
+  <PrinterRedirection>Disable</PrinterRedirection>
+  <ClipboardRedirection>Disable</ClipboardRedirection>
+  <MemoryInMB>4096</MemoryInMB>
+  <MappedFolders>
+    <MappedFolder>
+      <HostFolder>{{BUILD}}</HostFolder>
+      <SandboxFolder>C:\wipely-build</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+    <MappedFolder>
+      <HostFolder>{{TESTBED}}</HostFolder>
+      <SandboxFolder>C:\testbed</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+    <MappedFolder>
+      <HostFolder>{{RESULTS}}</HostFolder>
+      <SandboxFolder>C:\results</SandboxFolder>
+      <ReadOnly>false</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+  <LogonCommand>
+    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\testbed\run-scenarios.ps1</Command>
+  </LogonCommand>
+</Configuration>

@@ -1,0 +1,60 @@
+use crate::theme::ThemeMode;
+use serde::{Deserialize, Serialize};
+use wipely::scan::Mode;
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Config {
+    pub language: Option<String>,
+    pub theme: ThemeMode,
+    /// Default scan mode of the uninstall flow.
+    pub scan_mode: Mode,
+    /// Default state of the "Create a restore point first" checkbox (always on unless changed here).
+    pub restore_points: bool,
+    /// Quarantine retention in days; 0 keeps everything until it is emptied.
+    pub retention_days: u32,
+    /// Run the whole flow but change nothing.
+    pub dry_run: bool,
+    pub show_system: bool,
+    pub show_updates: bool,
+    pub check_updates: bool,
+    /// Reserved for install tracking (W3).
+    pub track_installs: bool,
+    pub first_run_done: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            language: None,
+            theme: ThemeMode::System,
+            scan_mode: Mode::Safe,
+            restore_points: true,
+            retention_days: 30,
+            dry_run: false,
+            show_system: false,
+            show_updates: false,
+            check_updates: true,
+            track_installs: true,
+            first_run_done: false,
+        }
+    }
+}
+
+fn path() -> std::path::PathBuf {
+    wipely::paths::config_dir().join("config.json")
+}
+
+impl Config {
+    pub fn load() -> Self {
+        std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self) -> bool {
+        let p = path();
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        serde_json::to_string_pretty(self).map(|j| std::fs::write(p, j).is_ok()).unwrap_or(false)
+    }
+}

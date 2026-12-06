@@ -1,0 +1,18 @@
+//! Wipely core: everything except the window. The UI (`Wipely.exe`) and the elevated helper
+//! (`WipelyHelper.exe`) both link this crate, so the protection list and the engine are the same code.
+
+pub mod engine;
+pub mod flow;
+pub mod ipc;
+pub mod log;
+pub mod matching;
+pub mod paths;
+pub mod programs;
+pub mod protect;
+pub mod quarantine;
+pub mod regfile;
+pub mod registry;
+pub mod scan;
+pub mod scenario;
+pub mod util;
+pub mod winrt;

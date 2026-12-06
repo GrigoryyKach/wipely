@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Bluefin Mark: an MSI test app (WiX v4). Leaves: files, HKLM key, shortcuts, the .bfmk association, an MSI product code. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Bluefin Mark" Manufacturer="WipelyTestlab Ltd" Version="1.0.0" Scope="perMachine"
+           UpgradeCode="6b0b2f4e-5a39-4a77-9d5e-2d6f3b1c0a11" Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer version is installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="VendorDir" Name="WipelyTestlab">
+        <Directory Id="INSTALLFOLDER" Name="BluefinMark" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="MenuDir" Name="Bluefin Mark" />
+    </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="Main" Title="Bluefin Mark" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+    </Feature>
+
+    <ComponentGroup Id="AppFiles">
+      <Component Directory="INSTALLFOLDER" Guid="a4a3a6a1-8f59-4f0e-8a1b-0d3a6d7c1e01">
+        <File Id="AppExe" Source="$(var.AppExe)" Name="BluefinMark.exe" KeyPath="yes">
+          <Shortcut Id="DesktopLnk" Directory="DesktopFolder" Name="Bluefin Mark" WorkingDirectory="INSTALLFOLDER" Advertise="no" />
+        </File>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\WipelyTestlab\BluefinMark">
+          <RegistryValue Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" />
+          <RegistryValue Name="Version" Type="string" Value="1.0.0" />
+        </RegistryKey>
+        <ProgId Id="WipelyTestlab.BluefinMark.1" Description="Bluefin Mark document">
+          <Extension Id="bfmk" ContentType="application/x-bluefinmark">
+            <Verb Id="open" Command="Open" Argument="&quot;%1&quot;" TargetFile="AppExe" />
+          </Extension>
+        </ProgId>
+      </Component>
+      <Component Directory="MenuDir" Guid="b5b4b7b2-9a6a-4a1f-9b2c-1e4b7e8d2f02">
+        <Shortcut Id="MenuLnk" Name="Bluefin Mark" Target="[INSTALLFOLDER]BluefinMark.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="RemoveMenuDir" On="uninstall" />
+        <RegistryValue Root="HKLM" Key="SOFTWARE\WipelyTestlab\BluefinMark" Name="MenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Package>
+</Wix>
