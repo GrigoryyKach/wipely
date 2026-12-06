@@ -281,8 +281,6 @@ fn files_in_use_are_skipped() {
     f.put(&f.p("TEMP", "free.tmp"), 100, 72);
     // Another program holds the file without sharing.
     let _hold = fs::OpenOptions::new().read(true).share_mode(0).open(&busy).unwrap();
-    assert!(in_use(&busy));
-    assert!(!in_use(&f.p("TEMP", "free.tmp")));
     let r = f.clean("user_temp", &[], false);
     assert_eq!(r.deleted, 1);
     assert_eq!(r.skipped, 1);
@@ -669,4 +667,27 @@ fn a_folder_swapped_for_a_junction_is_not_pruned_through() {
     let dirs: Vec<(String, u64)> = w.dirs.iter().map(|(d, _)| (d.clone(), 0)).collect();
     prune_empty_dirs(&root, &tr, &dirs, r, now_secs(), &HashSet::new());
     assert!(victim.exists(), "the junction target must survive");
+}
+
+#[test]
+fn a_file_open_elsewhere_is_skipped_even_when_the_other_program_shares_delete() {
+    let f = Fake::new();
+    let p = f.p("TEMP", "held.tmp");
+    f.put(&p, 100, 100);
+    // Read handle that allows read, write and delete sharing (what Rust, Go, git and Chromium do).
+    let held = fs::OpenOptions::new().read(true).share_mode(7).open(&p).unwrap();
+    let r = f.clean("user_temp", &[], false);
+    assert_eq!((r.deleted, r.skipped), (0, 1));
+    assert!(p.exists());
+    // A write handle too.
+    drop(held);
+    let held = fs::OpenOptions::new().write(true).share_mode(7).open(&p).unwrap();
+    let r = f.clean("user_temp", &[], false);
+    assert_eq!(r.deleted, 0);
+    assert!(p.exists());
+    // Closed: cleaned.
+    drop(held);
+    let r = f.clean("user_temp", &[], false);
+    assert_eq!(r.deleted, 1);
+    assert!(!p.exists());
 }

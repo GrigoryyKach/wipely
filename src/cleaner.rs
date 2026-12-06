@@ -501,14 +501,6 @@ fn newest(md: &std::fs::Metadata) -> u64 {
     secs(md.modified()).max(secs(md.created()))
 }
 
-/// True when another program has the file open without sharing (it cannot be deleted now).
-pub fn in_use(p: &Path) -> bool {
-    match std::fs::OpenOptions::new().read(true).share_mode(0).open(p) {
-        Ok(_) => false,
-        Err(e) => matches!(e.raw_os_error(), Some(32) | Some(33)),
-    }
-}
-
 /// Lowercase names of the running processes.
 pub fn running_processes() -> HashSet<String> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
@@ -774,14 +766,15 @@ fn run_gap_hook() {
 }
 
 /// Opens a file or folder once, without following a link, with the rights needed to check and delete it.
-/// Sharing is permissive, so only a program that holds the file without FILE_SHARE_DELETE makes this fail (in use).
+/// A file is opened with no sharing at all: any other program that has it open (even with FILE_SHARE_DELETE) makes this
+/// fail with a sharing violation, and the file is skipped as in use. Folders keep permissive sharing.
 fn open_for_delete(p: &Path, dir: bool) -> std::io::Result<std::fs::File> {
     const DELETE: u32 = 0x0001_0000;
     const FILE_READ_ATTRIBUTES: u32 = 0x80;
     const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
     const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    std::fs::OpenOptions::new().access_mode(DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES).share_mode(7).custom_flags(OPEN_REPARSE_POINT | if dir { BACKUP_SEMANTICS } else { 0 }).open(p)
+    std::fs::OpenOptions::new().access_mode(DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES).share_mode(if dir { 7 } else { 0 }).custom_flags(OPEN_REPARSE_POINT | if dir { BACKUP_SEMANTICS } else { 0 }).open(p)
 }
 
 /// Where the open handle really points (all links resolved), normalised like `canon`.

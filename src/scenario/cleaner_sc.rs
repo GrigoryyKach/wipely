@@ -6,7 +6,7 @@ use super::*;
 use crate::cleaner::{self, Env};
 use crate::diskclean;
 use crate::util::{now_secs, wide_path};
-use std::os::windows::fs::FileTimesExt;
+use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
 use std::time::{Duration, SystemTime};
 
 fn put(path: &Path, size: usize, age_h: u64) -> bool {
@@ -178,6 +178,13 @@ pub(super) fn sc_cleaner_all() -> Report {
         }
     }
     r.check("the dry run deleted nothing", plan.iter().all(|(_, p, ..)| p.exists()), "");
+    // A file another program holds open (sharing everything, including delete) must be skipped, then cleaned once closed.
+    let held_path = PathBuf::from(env.get("TEMP")).join("wipely-held.tmp");
+    put(&held_path, 200, 72);
+    let held = std::fs::OpenOptions::new().read(true).share_mode(7).open(&held_path);
+    let held_res = clean_via(&local, "user_temp", false);
+    r.check("a file held open with FILE_SHARE_DELETE is skipped", held.is_ok() && held_path.exists() && held_res.is_ok(), format!("{:?}", held_res.map(|x| (x.deleted, x.skipped))));
+    drop(held);
     // 4. The real cleaning. The running browser first: it must be skipped.
     let skipped = cleaner::clean(&env, "br_chrome", None, None, now, &running, false);
     r.check("cleaning a running browser is refused politely", skipped.as_ref().is_ok_and(|x| x.deleted == 0 && !x.notes.is_empty()), format!("{:?}", skipped.map(|x| x.notes)));
@@ -203,6 +210,7 @@ pub(super) fn sc_cleaner_all() -> Report {
         }
     }
     r.note(format!("freed {} bytes in the sandbox", total_freed));
+    r.check("the released file is cleaned afterwards", !held_path.exists(), "");
     for (cat, p, _, _, del) in &plan {
         if *del {
             r.check(&format!("{}: junk is gone", cat), !p.exists(), p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());

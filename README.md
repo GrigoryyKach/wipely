@@ -6,7 +6,7 @@ A deep uninstaller and junk cleaner for Windows. Pick a program, let its own uni
 
 The look is the NIMVORO suite base: a graphite ramp in light and dark, IBM Plex Sans and Plex Mono (bundled, SIL Open Font License), hairlines instead of shadows and one green accent.
 
-This is version 0.2.1: the uninstaller and the junk cleaner. Install tracking is planned and is shown as "coming soon" in the window.
+This is version 0.2.2: the uninstaller and the junk cleaner. Install tracking is planned and is shown as "coming soon" in the window.
 
 ## What it does
 
