@@ -491,8 +491,14 @@ pub fn file_matches(r: &Rule, name: &str, modified: u64, now: u64) -> bool {
     true
 }
 
-fn mtime(md: &std::fs::Metadata) -> u64 {
-    md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0)
+fn secs(t: std::io::Result<std::time::SystemTime>) -> u64 {
+    t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// The age of a file is judged by the newest of its modified and creation times: files unpacked from an archive keep an
+/// old modified time but get a new creation time, and must not look old.
+fn newest(md: &std::fs::Metadata) -> u64 {
+    secs(md.modified()).max(secs(md.created()))
 }
 
 /// True when another program has the file open without sharing (it cannot be deleted now).
@@ -571,8 +577,8 @@ pub fn walk_root(root: &Path, r: &Rule, now: u64, excl: &HashSet<String>) -> Wal
     }
     if md.is_file() {
         let name = root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        if file_matches(r, &name, mtime(&md), now) {
-            w.files.push(FileHit { rel: String::new(), size: md.len(), modified: mtime(&md) });
+        if file_matches(r, &name, newest(&md), now) {
+            w.files.push(FileHit { rel: String::new(), size: md.len(), modified: newest(&md) });
         }
         return w;
     }
@@ -598,12 +604,12 @@ pub fn walk_root(root: &Path, r: &Rule, now: u64, excl: &HashSet<String>) -> Wal
                     continue;
                 }
                 if r.recurse {
-                    w.dirs.push((child_rel.clone(), mtime(&md)));
+                    w.dirs.push((child_rel.clone(), newest(&md)));
                     stack.push((e.path(), child_rel));
                 }
             } else if md.is_file() {
-                if file_matches(r, &name, mtime(&md), now) {
-                    w.files.push(FileHit { rel: child_rel, size: md.len(), modified: mtime(&md) });
+                if file_matches(r, &name, newest(&md), now) {
+                    w.files.push(FileHit { rel: child_rel, size: md.len(), modified: newest(&md) });
                 }
             }
         }
@@ -732,8 +738,96 @@ pub enum Outcome {
     Failed(String),
 }
 
-/// Re-checks one file right before deleting it and deletes it. `rel` is relative to `root` ("" = the root is the file).
-pub fn delete_one(root: &Path, rel: &str, r: &Rule, now: u64, excl: &HashSet<String>, dry_run: bool) -> Outcome {
+/// The resolved form of a category root, taken once before anything is listed or deleted. Every handle that is
+/// opened later must resolve inside it, so a parent folder swapped for a junction afterwards cannot redirect a deletion.
+#[derive(Clone, Debug)]
+pub struct Trusted(pub String);
+
+impl Trusted {
+    pub fn of(root: &Path) -> Trusted {
+        Trusted(canon(&root.to_string_lossy()))
+    }
+
+    fn contains(&self, final_path: &str) -> bool {
+        final_path.starts_with(&format!("{}\\", self.0.trim_end_matches('\\')))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test hook: runs between the path checks and opening the file, to simulate a swap in that gap.
+    static GAP_HOOK: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub fn set_gap_hook(f: Option<Box<dyn Fn()>>) {
+    GAP_HOOK.with(|h| *h.borrow_mut() = f);
+}
+
+fn run_gap_hook() {
+    #[cfg(test)]
+    GAP_HOOK.with(|h| {
+        if let Some(f) = h.borrow().as_ref() {
+            f();
+        }
+    });
+}
+
+/// Opens a file or folder once, without following a link, with the rights needed to check and delete it.
+/// Sharing is permissive, so only a program that holds the file without FILE_SHARE_DELETE makes this fail (in use).
+fn open_for_delete(p: &Path, dir: bool) -> std::io::Result<std::fs::File> {
+    const DELETE: u32 = 0x0001_0000;
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    std::fs::OpenOptions::new().access_mode(DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES).share_mode(7).custom_flags(OPEN_REPARSE_POINT | if dir { BACKUP_SEMANTICS } else { 0 }).open(p)
+}
+
+/// Where the open handle really points (all links resolved), normalised like `canon`.
+fn final_path(f: &std::fs::File) -> Option<String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    let mut buf = vec![0u16; 1024];
+    let h = f.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+    let mut n = unsafe { GetFinalPathNameByHandleW(h, buf.as_mut_ptr(), buf.len() as u32, 0) } as usize;
+    if n > buf.len() {
+        buf = vec![0u16; n + 1];
+        n = unsafe { GetFinalPathNameByHandleW(h, buf.as_mut_ptr(), buf.len() as u32, 0) } as usize;
+    }
+    if n == 0 || n > buf.len() {
+        return None;
+    }
+    let s = String::from_utf16_lossy(&buf[..n]);
+    let s = s.strip_prefix("\\\\?\\").unwrap_or(&s).to_string();
+    protect::norm_lower(&s)
+}
+
+/// Marks the open handle for deletion (the file goes when the handle closes). Clears read-only through the handle.
+fn delete_by_handle(f: &std::fs::File, attrs: u32) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let h = f.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+    unsafe {
+        if attrs & 0x1 != 0 {
+            let mut bi: FILE_BASIC_INFO = std::mem::zeroed();
+            let na = attrs & !0x1;
+            bi.FileAttributes = if na == 0 { 0x80 } else { na };
+            if SetFileInformationByHandle(h, FileBasicInfo, &bi as *const _ as *const _, std::mem::size_of::<FILE_BASIC_INFO>() as u32) == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        let di = FILE_DISPOSITION_INFO { DeleteFile: true };
+        if SetFileInformationByHandle(h, FileDispositionInfo, &di as *const _ as *const _, std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// Checks one file and deletes it through the same open handle. `rel` is relative to `root` ("" = the root is the file).
+/// `trusted` is the resolved root from before the listing: the handle must resolve inside it.
+pub fn delete_one(root: &Path, trusted: &Trusted, rel: &str, r: &Rule, now: u64, excl: &HashSet<String>, dry_run: bool) -> Outcome {
     if !rel_ok(rel) {
         return Outcome::Failed("bad relative path".into());
     }
@@ -742,7 +836,7 @@ pub fn delete_one(root: &Path, rel: &str, r: &Rule, now: u64, excl: &HashSet<Str
             return Outcome::Skipped("excluded folder".into());
         }
     }
-    // Walk from the root, one component at a time: nothing in between may be a link.
+    // Quick refusal by path: nothing between the root and the file may be a link.
     let mut cur = root.to_path_buf();
     if is_reparse(&cur) {
         return Outcome::Skipped("root is a link".into());
@@ -757,59 +851,71 @@ pub fn delete_one(root: &Path, rel: &str, r: &Rule, now: u64, excl: &HashSet<Str
             }
         }
     }
-    let Ok(md) = std::fs::symlink_metadata(&cur) else { return Outcome::Skipped("already gone".into()) };
-    if !md.is_file() {
+    // The gap this closes: from here on only the handle is trusted, not the path.
+    run_gap_hook();
+    let f = match open_for_delete(&cur, false) {
+        Ok(f) => f,
+        Err(e) => {
+            return match e.raw_os_error() {
+                Some(2) | Some(3) => Outcome::Skipped("already gone".into()),
+                Some(32) | Some(33) => Outcome::Skipped("in use".into()),
+                Some(5) => Outcome::Skipped("not allowed".into()),
+                _ => Outcome::Failed(e.to_string()),
+            };
+        }
+    };
+    let Ok(md) = f.metadata() else { return Outcome::Failed("cannot read the file".into()) };
+    let attrs = md.file_attributes();
+    if attrs & REPARSE != 0 {
+        return Outcome::Skipped("link".into());
+    }
+    if attrs & 0x10 != 0 || !md.is_file() {
         return Outcome::Skipped("not a file".into());
     }
-    // The resolved file must still be inside the resolved root.
-    let (cc, cr) = (canon(&cur.to_string_lossy()), canon(&root.to_string_lossy()));
-    if !(cc == cr || cc.starts_with(&format!("{}\\", cr.trim_end_matches('\\')))) {
+    let Some(fp) = final_path(&f) else { return Outcome::Skipped("cannot resolve the file".into()) };
+    let inside = if rel.is_empty() { fp == trusted.0 } else { trusted.contains(&fp) };
+    if !inside {
         return Outcome::Skipped("resolves outside the category".into());
     }
-    let name = cur.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    if !file_matches(r, &name, mtime(&md), now) {
+    let name = fp.rsplit('\\').next().unwrap_or("").to_string();
+    if !file_matches(r, &name, newest(&md), now) {
         return Outcome::Skipped("no longer matches the rule".into());
-    }
-    if in_use(&cur) {
-        return Outcome::Skipped("in use".into());
     }
     let size = md.len();
     if dry_run {
         return Outcome::Deleted(size);
     }
-    let mut res = std::fs::remove_file(&cur);
-    if let Err(e) = &res {
-        if e.kind() == std::io::ErrorKind::PermissionDenied && md.permissions().readonly() {
-            let mut perm = md.permissions();
-            perm.set_readonly(false);
-            let _ = std::fs::set_permissions(&cur, perm);
-            res = std::fs::remove_file(&cur);
-        }
-    }
-    match res {
+    match delete_by_handle(&f, attrs) {
         Ok(()) => Outcome::Deleted(size),
         Err(e) if matches!(e.raw_os_error(), Some(32) | Some(33) | Some(5)) => Outcome::Skipped("in use or not allowed".into()),
         Err(e) => Outcome::Failed(e.to_string()),
     }
 }
 
-fn prune_empty_dirs(root: &Path, dirs: &[(String, u64)], r: &Rule, now: u64, excl: &HashSet<String>) {
+fn prune_empty_dirs(root: &Path, trusted: &Trusted, dirs: &[(String, u64)], r: &Rule, now: u64, excl: &HashSet<String>) {
     let mut ds: Vec<&(String, u64)> = dirs.iter().collect();
     ds.sort_by_key(|d| std::cmp::Reverse(d.0.matches('\\').count()));
-    for (d, listed_mtime) in ds {
+    let cutoff = now.saturating_sub(r.min_age_hours * 3600);
+    for (d, listed_age) in ds {
         if !rel_ok(d) || excl.contains(&d.split('\\').next().unwrap_or("").to_lowercase()) {
             continue;
         }
-        let p = root.join(d);
-        let Ok(md) = std::fs::symlink_metadata(&p) else { continue };
+        if r.min_age_hours > 0 && *listed_age > cutoff {
+            continue;
+        }
+        let Ok(f) = open_for_delete(&root.join(d), true) else { continue };
+        let Ok(md) = f.metadata() else { continue };
         if md.file_attributes() & REPARSE != 0 || !md.is_dir() {
             continue;
         }
-        if r.min_age_hours > 0 && *listed_mtime > now.saturating_sub(r.min_age_hours * 3600) {
+        if r.min_age_hours > 0 && md.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|x| x.as_secs()).unwrap_or(0) > cutoff {
             continue;
         }
-        // `remove_dir` only ever removes an empty folder.
-        let _ = std::fs::remove_dir(&p);
+        if !final_path(&f).is_some_and(|fp| trusted.contains(&fp)) {
+            continue;
+        }
+        // A non-empty folder refuses to be deleted, so only empty ones go.
+        let _ = delete_by_handle(&f, 0);
     }
 }
 
@@ -847,6 +953,8 @@ pub fn clean(env: &Env, id: &str, root_filter: Option<&str>, rels: Option<&[Stri
             res.notes.push(format!("a folder was refused: {}", e));
             continue;
         }
+        // Resolved once, before anything is listed: every deletion handle must end up inside this.
+        let trusted = Trusted::of(&root);
         let (list, dirs): (Vec<String>, Vec<(String, u64)>) = match rels {
             Some(l) => (l.to_vec(), vec![]),
             None => {
@@ -855,7 +963,7 @@ pub fn clean(env: &Env, id: &str, root_filter: Option<&str>, rels: Option<&[Stri
             }
         };
         for rel in list {
-            match delete_one(&root, &rel, r, now, &excl, dry_run) {
+            match delete_one(&root, &trusted, &rel, r, now, &excl, dry_run) {
                 Outcome::Deleted(sz) => {
                     res.deleted += 1;
                     res.freed += sz;
@@ -870,7 +978,7 @@ pub fn clean(env: &Env, id: &str, root_filter: Option<&str>, rels: Option<&[Stri
             }
         }
         if !dry_run && rels.is_none() {
-            prune_empty_dirs(&root, &dirs, r, now, &excl);
+            prune_empty_dirs(&root, &trusted, &dirs, r, now, &excl);
         }
     }
     crate::log::info(&format!("cleaner{}: {} -> {} files, {} freed, {} skipped, {} errors", if dry_run { " (dry run)" } else { "" }, id, res.deleted, human_size(res.freed), res.skipped, res.errors));

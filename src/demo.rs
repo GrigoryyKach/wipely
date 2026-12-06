@@ -230,7 +230,7 @@ pub fn big_found() -> wipely::bigfiles::Found {
             e("C:\\hiberfil.sys", 6_000),
             e("C:\\Users\\demo\\Downloads\\Win11_ISO.iso", 5_300),
             e("C:\\pagefile.sys", 4_096),
-            e("D:\\Backups\\laptop-2026-10.vhdx", 3_900),
+            e("C:\\Backups\\laptop-2026-10.vhdx", 3_900),
             e("C:\\Users\\demo\\AppData\\Local\\Docker\\wsl\\data\\ext4.vhdx", 3_650),
         ],
         folders: vec![e("C:\\Users\\demo", 61_300), e("C:\\Games", 38_200), e("C:\\Windows", 24_500), e("C:\\Program Files", 19_800), e("C:\\Users\\demo\\AppData", 15_400), e("C:\\ProgramData", 4_100)],

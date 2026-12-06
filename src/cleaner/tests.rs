@@ -1,5 +1,6 @@
 use super::*;
 use std::fs;
+use std::os::windows::fs::FileTimesExt;
 use std::time::{Duration, SystemTime};
 
 static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -40,7 +41,15 @@ impl Fake {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, vec![7u8; size]).unwrap();
         let t = SystemTime::now() - Duration::from_secs(age_h * 3600);
-        fs::File::options().write(true).open(path).unwrap().set_modified(t).unwrap();
+        fs::File::options().write(true).open(path).unwrap().set_times(fs::FileTimes::new().set_modified(t).set_created(t)).unwrap();
+    }
+
+    /// A file that was created just now but carries an old modified time, like one unpacked from an archive.
+    fn put_unpacked(&self, path: &Path, size: usize, mtime_age_h: u64) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, vec![7u8; size]).unwrap();
+        let t = SystemTime::now() - Duration::from_secs(mtime_age_h * 3600);
+        fs::File::options().write(true).open(path).unwrap().set_times(fs::FileTimes::new().set_modified(t)).unwrap();
     }
 
     fn junction(&self, link: &Path, target: &Path) {
@@ -255,7 +264,7 @@ fn empty_old_folders_are_removed_but_not_the_root() {
     fs::create_dir_all(f.p("TEMP", "empty\\inner")).unwrap();
     let past = SystemTime::now() - Duration::from_secs(100 * 3600);
     for d in ["a\\b\\c", "a\\b", "a", "empty\\inner", "empty"] {
-        fs::File::options().write(true).custom_flags(0x0200_0000).open(f.p("TEMP", d)).unwrap().set_modified(past).unwrap();
+        fs::File::options().write(true).custom_flags(0x0200_0000).open(f.p("TEMP", d)).unwrap().set_times(fs::FileTimes::new().set_modified(past).set_created(past)).unwrap();
     }
     f.clean("user_temp", &[], false);
     assert!(!f.p("TEMP", "a").exists());
@@ -452,12 +461,12 @@ fn a_relative_path_through_a_junction_is_refused() {
     f.junction(&f.p("TEMP", "j"), &victim);
     let r = rule("user_temp").unwrap();
     let root = PathBuf::from(f.env.get("TEMP"));
-    let out = delete_one(&root, "j\\precious.txt", r, now_secs(), &HashSet::new(), false);
+    let out = delete_one(&root, &Trusted::of(&root), "j\\precious.txt", r, now_secs(), &HashSet::new(), false);
     assert!(matches!(out, Outcome::Skipped(_)), "{:?}", out);
     assert!(victim.join("precious.txt").exists());
     for bad in ["..\\x", "a\\..\\..\\x", "C:\\Windows\\x", "\\\\server\\s\\x", "/x", "a//b", "a/b"] {
         assert!(!rel_ok(bad), "{}", bad);
-        assert!(matches!(delete_one(&root, bad, r, now_secs(), &HashSet::new(), false), Outcome::Failed(_)), "{}", bad);
+        assert!(matches!(delete_one(&root, &Trusted::of(&root), bad, r, now_secs(), &HashSet::new(), false), Outcome::Failed(_)), "{}", bad);
     }
     assert!(rel_ok("a\\b.txt") && rel_ok("") && rel_ok("name with spaces\\x"));
 }
@@ -470,12 +479,13 @@ fn a_file_swapped_for_a_junction_after_the_scan_is_not_deleted() {
     f.put(&f.p("TEMP", "d\\x.txt"), 100, 100);
     let root = PathBuf::from(f.env.get("TEMP"));
     let r = rule("user_temp").unwrap();
+    let tr = Trusted::of(&root);
     let w = walk_root(&root, r, now_secs(), &HashSet::new());
     assert_eq!(w.files.len(), 1);
     // Between the listing and the deletion the folder becomes a link.
     fs::remove_dir_all(f.p("TEMP", "d")).unwrap();
     f.junction(&f.p("TEMP", "d"), &victim);
-    let out = delete_one(&root, &w.files[0].rel, r, now_secs(), &HashSet::new(), false);
+    let out = delete_one(&root, &tr, &w.files[0].rel, r, now_secs(), &HashSet::new(), false);
     assert!(matches!(out, Outcome::Skipped(_)));
     assert!(victim.join("x.txt").exists());
 }
@@ -486,10 +496,11 @@ fn a_file_that_became_young_again_is_not_deleted() {
     f.put(&f.p("TEMP", "x.tmp"), 100, 100);
     let root = PathBuf::from(f.env.get("TEMP"));
     let r = rule("user_temp").unwrap();
+    let tr = Trusted::of(&root);
     let w = walk_root(&root, r, now_secs(), &HashSet::new());
     // Touched after the listing.
     f.put(&f.p("TEMP", "x.tmp"), 100, 0);
-    assert!(matches!(delete_one(&root, &w.files[0].rel, r, now_secs(), &HashSet::new(), false), Outcome::Skipped(_)));
+    assert!(matches!(delete_one(&root, &tr, &w.files[0].rel, r, now_secs(), &HashSet::new(), false), Outcome::Skipped(_)));
     assert!(f.p("TEMP", "x.tmp").exists());
 }
 
@@ -585,4 +596,77 @@ fn glob_matching() {
 fn running_process_list_includes_this_test() {
     let r = running_processes();
     assert!(r.iter().any(|p| p.starts_with("wipely") || p.contains("test") || p.ends_with(".exe")));
+}
+
+#[test]
+fn a_file_unpacked_a_minute_ago_is_not_old_whatever_its_modified_time_says() {
+    let f = Fake::new();
+    // Created now, modified a year ago: what an archive or an installer leaves in Temp.
+    f.put_unpacked(&f.p("TEMP", "installer\\payload.bin"), 500, 24 * 365);
+    // Both times old: genuinely old.
+    f.put(&f.p("TEMP", "old.tmp"), 700, 24 * 365);
+    let c = f.analyze(&[]);
+    let t = cat(&c, "user_temp");
+    assert_eq!((t.files, t.size), (1, 700), "only the really old file counts");
+    let r = f.clean("user_temp", &[], false);
+    assert_eq!((r.deleted, r.freed), (1, 700));
+    assert!(f.p("TEMP", "installer\\payload.bin").exists());
+    assert!(!f.p("TEMP", "old.tmp").exists());
+    // The same re-check right before deleting.
+    let root = PathBuf::from(f.env.get("TEMP"));
+    let r = rule("user_temp").unwrap();
+    let out = delete_one(&root, &Trusted::of(&root), "installer\\payload.bin", r, now_secs(), &HashSet::new(), false);
+    assert!(matches!(out, Outcome::Skipped(_)), "{:?}", out);
+}
+
+#[test]
+fn a_parent_swapped_for_a_junction_between_the_check_and_the_delete_is_not_followed() {
+    let f = Fake::new();
+    let victim = f.base.join("victim5");
+    f.put(&victim.join("x.txt"), 100, 24 * 400);
+    f.put(&f.p("TEMP", "d\\x.txt"), 100, 24 * 400);
+    let root = PathBuf::from(f.env.get("TEMP"));
+    let tr = Trusted::of(&root);
+    let r = rule("user_temp").unwrap();
+    let (d, v) = (f.p("TEMP", "d"), victim.clone());
+    // The swap happens after delete_one has looked at the path and before it opens the file.
+    set_gap_hook(Some(Box::new(move || {
+        fs::remove_dir_all(&d).unwrap();
+        let out = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&d).arg(&v).output().unwrap();
+        assert!(out.status.success());
+    })));
+    let out = delete_one(&root, &tr, "d\\x.txt", r, now_secs(), &HashSet::new(), false);
+    set_gap_hook(None);
+    assert!(matches!(out, Outcome::Skipped(ref s) if s.contains("outside")), "{:?}", out);
+    assert!(victim.join("x.txt").exists(), "the file outside the category must survive");
+}
+
+#[test]
+fn read_only_files_are_deleted_through_the_handle() {
+    let f = Fake::new();
+    let p = f.p("TEMP", "ro.tmp");
+    f.put(&p, 100, 100);
+    let mut perm = fs::metadata(&p).unwrap().permissions();
+    perm.set_readonly(true);
+    fs::set_permissions(&p, perm).unwrap();
+    let r = f.clean("user_temp", &[], false);
+    assert_eq!(r.deleted, 1);
+    assert!(!p.exists());
+}
+
+#[test]
+fn a_folder_swapped_for_a_junction_is_not_pruned_through() {
+    let f = Fake::new();
+    let victim = f.base.join("victim6");
+    fs::create_dir_all(&victim).unwrap();
+    fs::create_dir_all(f.p("TEMP", "e")).unwrap();
+    let root = PathBuf::from(f.env.get("TEMP"));
+    let tr = Trusted::of(&root);
+    let r = rule("user_temp").unwrap();
+    let w = walk_root(&root, r, now_secs(), &HashSet::new());
+    fs::remove_dir(f.p("TEMP", "e")).unwrap();
+    f.junction(&f.p("TEMP", "e"), &victim);
+    let dirs: Vec<(String, u64)> = w.dirs.iter().map(|(d, _)| (d.clone(), 0)).collect();
+    prune_empty_dirs(&root, &tr, &dirs, r, now_secs(), &HashSet::new());
+    assert!(victim.exists(), "the junction target must survive");
 }

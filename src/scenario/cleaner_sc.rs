@@ -6,6 +6,7 @@ use super::*;
 use crate::cleaner::{self, Env};
 use crate::diskclean;
 use crate::util::{now_secs, wide_path};
+use std::os::windows::fs::FileTimesExt;
 use std::time::{Duration, SystemTime};
 
 fn put(path: &Path, size: usize, age_h: u64) -> bool {
@@ -18,7 +19,7 @@ fn put(path: &Path, size: usize, age_h: u64) -> bool {
         return false;
     }
     let t = SystemTime::now() - Duration::from_secs(age_h * 3600);
-    std::fs::File::options().write(true).open(path).and_then(|f| f.set_modified(t)).is_ok()
+    std::fs::File::options().write(true).open(path).and_then(|f| f.set_times(std::fs::FileTimes::new().set_modified(t).set_created(t))).is_ok()
 }
 
 /// (category, file, size, age in hours, should be deleted)
@@ -36,6 +37,7 @@ fn plan(env: &Env) -> (Plan, Vec<PathBuf>) {
         ("user_temp", t("wipely-old\\a.tmp"), 4000, 72, true),
         ("user_temp", t("wipely-new.tmp"), 4000, 1, false),
         ("user_temp", t("wipely-secret.kdbx"), 100, 72, false),
+        ("user_temp", t("wipely-unpacked\\payload.bin"), 100, 0, false),
         ("thumbnails", l("Microsoft\\Windows\\Explorer\\thumbcache_wipelytest.db"), 3000, 1, true),
         ("wer_user", l("Microsoft\\Windows\\WER\\ReportArchive\\WipelyTest\\Report.wer"), 2000, 1, true),
         ("wer_system", at("PROGRAMDATA", "Microsoft\\Windows\\WER\\ReportArchive\\WipelyTest\\Report.wer"), 2000, 1, true),
@@ -123,6 +125,13 @@ pub(super) fn sc_cleaner_all() -> Report {
     r.check("junk files created in every category", made == plan.len(), format!("{} of {}", made, plan.len()));
     for k in &keep {
         put(k, 300, 24 * 90);
+    }
+    // Created just now but carrying a modified time from a year ago, like a file unpacked by an installer: must stay.
+    {
+        let p = PathBuf::from(env.get("TEMP")).join("wipely-unpacked\\payload.bin");
+        let year_ago = SystemTime::now() - Duration::from_secs(365 * 86400);
+        let ok = std::fs::File::options().write(true).open(&p).and_then(|f| f.set_times(std::fs::FileTimes::new().set_modified(year_ago))).is_ok();
+        r.check("an unpacked-looking file was prepared (new creation time, old modified time)", ok, "");
     }
     // A browser that is running keeps its cache: a copy of ping.exe called chrome.exe stands in for it.
     let fake_dir = PathBuf::from(env.get("TEMP")).join("wipely-fake-browser");

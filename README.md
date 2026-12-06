@@ -6,7 +6,7 @@ A deep uninstaller and junk cleaner for Windows. Pick a program, let its own uni
 
 The look is the NIMVORO suite base: a graphite ramp in light and dark, IBM Plex Sans and Plex Mono (bundled, SIL Open Font License), hairlines instead of shadows and one green accent.
 
-This is version 0.2.0: the uninstaller and the junk cleaner. Install tracking is planned and is shown as "coming soon" in the window.
+This is version 0.2.1: the uninstaller and the junk cleaner. Install tracking is planned and is shown as "coming soon" in the window.
 
 ## What it does
 
@@ -31,7 +31,7 @@ How it stays safe:
 
 - **Cache folders only.** A browser rule can only end in `Cache`, `Code Cache`, `GPUCache`, `ShaderCache`, `GrShaderCache`, `DawnCache` or Firefox `cache2`. Cookies, history, passwords, sessions, local storage and form data are not reachable by any rule, and a test fails if one could be. A browser or app that is running is skipped and the window says so.
 - **Rules are data inside the exe** (`rules/cleaner.json`, embedded at build time). Nothing outside the exe can add a rule, and a rule that breaks the safety check is dropped at start.
-- **Paths are re-checked right before each deletion.** The root must be an allowed folder (never a drive root, the profile, Documents, Desktop, Downloads, Pictures, Program Files or an unlisted Windows folder), no junction or symlink may lead out of it (links are skipped, never followed), the file must still be a plain file that matches the rule (age, name filter), and it must not be in use. Files named like secrets (`.kdbx`, `.pst`, `.pem`, ...) are never taken.
+- **Paths are re-checked right before each deletion.** The root must be an allowed folder (never a drive root, the profile, Documents, Desktop, Downloads, Pictures, Program Files or an unlisted Windows folder), no junction or symlink may lead out of it (links are skipped, never followed), the file must still be a plain file that matches the rule (age, name filter), and it must not be in use. The file is opened once without following links, and the checks and the deletion use that same handle (resolved against the root taken before listing), so a folder swapped for a junction in between cannot redirect the deletion. Age is the newest of the modified and creation times, so freshly unpacked files are never treated as old. Files named like secrets (`.kdbx`, `.pst`, `.pem`, ...) are never taken.
 - **The helper never takes a free path.** It accepts a category id and, optionally, one of the folders it derived itself plus relative paths; it validates all of it again.
 - **Elevation only for the categories that need it.** Your own temp and app caches are cleaned without a UAC prompt. The Windows folders, system error reports and the Disk Cleanup handlers go through the helper with one prompt.
 - **Direct deletion.** The confirmation dialog says that these files are not quarantined and cannot be restored. Every run is logged in `%ProgramData%\Wipely\Logs`.
