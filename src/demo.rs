@@ -52,7 +52,8 @@ pub fn programs() -> Vec<Program> {
 }
 
 fn it(id: u32, kind: Kind, target: &str, value: Option<&str>, size: u64, conf: Confidence, reason: &str) -> Item {
-    Item { id, kind, target: target.into(), value: value.map(|s| s.into()), size, confidence: conf, reason: reason.into(), shared_kept: false, user_data: false }
+    let user_data = kind == Kind::File && wipely::protect::is_user_data(target);
+    Item { id, kind, target: target.into(), value: value.map(|s| s.into()), size, confidence: conf, reason: reason.into(), shared_kept: false, user_data }
 }
 
 pub fn review_items() -> Vec<Item> {
@@ -82,7 +83,6 @@ pub fn review_items() -> Vec<Item> {
         it(22, Kind::Shortcut, "C:\\Users\\demo\\AppData\\Roaming\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar\\Quartz Player.lnk", None, 2048, Medium, "the shortcut's target no longer exists"),
     ];
     v[5].shared_kept = true;
-    v[7].user_data = false;
     v.push(Item { id: 23, kind: Kind::File, target: "C:\\Users\\demo\\AppData\\Roaming\\Nordlight\\Quartz Player\\my-songs.xlsx".into(), value: None, size: 90 << 10, confidence: Confidence::Medium, reason: "a file in the program's AppData folder".into(), shared_kept: false, user_data: true });
     v
 }
@@ -134,4 +134,22 @@ pub fn log_lines() -> Vec<String> {
         "2026-12-05 18:13:02 [INFO] remove Task \\Skylark\\Reader Updater -> exported and deleted".into(),
         "2026-12-05 18:13:02 [INFO] helper finished".into(),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wipely::scan::Mode;
+
+    #[test]
+    fn user_data_files_are_flagged_and_never_preselected() {
+        let items = review_items();
+        let zip = items.iter().find(|i| i.target.ends_with("playlist-export.zip")).unwrap();
+        assert!(zip.user_data);
+        for m in Mode::ALL {
+            for i in items.iter().filter(|i| i.user_data) {
+                assert!(!i.preselected(m));
+            }
+        }
+    }
 }

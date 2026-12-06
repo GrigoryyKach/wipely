@@ -835,6 +835,18 @@ fn nav_item(ui: &mut Ui, label: &str, page: Page, active: bool, p: &Pal) -> bool
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Once the first screens are up, hand startup scratch memory back to Windows.
+        static TRIMMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !TRIMMED.load(std::sync::atomic::Ordering::Relaxed) {
+            if ctx.input(|i| i.time) > 3.0 {
+                TRIMMED.store(true, std::sync::atomic::Ordering::Relaxed);
+                unsafe {
+                    windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet(windows_sys::Win32::System::Threading::GetCurrentProcess());
+                }
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(3100));
+            }
+        }
         if self.updater.is_busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -974,7 +986,8 @@ impl App {
         ui.horizontal(|ui| {
             theme::field_frame(p).inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
                 ui.set_width(260.0);
-                let te = egui::TextEdit::singleline(&mut self.search).hint_text(RichText::new(s.search).color(p.muted)).frame(Frame::NONE).desired_width(f32::INFINITY).font(theme::reg(14.0));
+                ui.set_min_height(26.0);
+                let te = egui::TextEdit::singleline(&mut self.search).hint_text(RichText::new(s.search).color(p.muted)).frame(Frame::NONE).desired_width(f32::INFINITY).font(theme::reg(14.0)).align(egui::Align2::LEFT_CENTER);
                 ui.add(te);
             });
             ui.add_space(8.0);
@@ -1069,7 +1082,7 @@ impl App {
                     }
                     other => {
                         if other.is_none() && !self.icon_pending.contains(&prog.id) {
-                            let spec = prog.display_icon.clone().or_else(|| prog.uninstall_string.as_deref().and_then(programs::parse_command).map(|c| c.exe)).unwrap_or_default();
+                            let spec = programs::icon_spec(prog);
                             want_icons.push((prog.id.clone(), spec));
                         }
                         let ch = prog.name.chars().next().unwrap_or('?').to_uppercase().to_string();

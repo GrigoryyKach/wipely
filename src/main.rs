@@ -35,6 +35,23 @@ fn main() -> eframe::Result<()> {
         std::process::exit(wipely::scenario::host_report(std::path::Path::new(&path), &names, limit));
     }
 
+    if args.iter().any(|a| a == "--icon-report") {
+        // How many installed programs get a real icon (same lookup as the list).
+        let all = wipely::programs::list_win32();
+        let mut ok = 0;
+        let mut missing = Vec::new();
+        for p in &all {
+            let spec = wipely::programs::icon_spec(p);
+            if icons::load(&spec).is_some() {
+                ok += 1;
+            } else {
+                missing.push(p.name.clone());
+            }
+        }
+        println!("{} of {} programs have an icon; without: {}", ok, all.len(), missing.iter().take(15).cloned().collect::<Vec<_>>().join(" | "));
+        return Ok(());
+    }
+
     wipely::paths::init_protection();
     let mut cfg = config::Config::load();
     if args.iter().any(|a| a == "--dry-run") {

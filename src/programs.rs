@@ -300,6 +300,43 @@ fn is_on_path(exe: &str) -> bool {
 }
 
 /// Size of a folder in bytes (not following links), stopping after `limit` entries.
+/// Where to take a program's icon from: `DisplayIcon`, else the uninstaller's exe, else the best exe in the install folder.
+pub fn icon_spec(p: &Program) -> String {
+    let exists = |spec: &str| icon_path(&crate::util::expand_env(spec.trim())).is_some_and(|f| Path::new(&f).is_file());
+    if let Some(d) = p.display_icon.as_deref() {
+        if exists(d) {
+            return d.to_string();
+        }
+    }
+    if let Some(c) = p.uninstall_string.as_deref().and_then(parse_command) {
+        let l = c.exe.to_lowercase();
+        if !l.contains("msiexec") && !l.contains("unins") && !l.contains("uninst") && Path::new(&c.exe).is_file() {
+            return c.exe;
+        }
+    }
+    let dir = p.install_location.as_deref().map(|d| d.trim().trim_matches('"').to_string()).filter(|d| !d.is_empty());
+    if let Some(dir) = dir {
+        let mut best: Option<(u8, String)> = None;
+        if let Ok(rd) = std::fs::read_dir(crate::util::expand_env(&dir)) {
+            for e in rd.flatten().take(400) {
+                let path = e.path();
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+                if !name.ends_with(".exe") || ["unins", "uninst", "setup", "update", "crash", "helper", "vc_redist"].iter().any(|w| name.contains(w)) {
+                    continue;
+                }
+                let score = if crate::matching::name_strength(name.trim_end_matches(".exe"), &p.name) >= crate::matching::Strength::Strong { 2 } else { 1 };
+                if best.as_ref().is_none_or(|(s, _)| score > *s) {
+                    best = Some((score, path.to_string_lossy().to_string()));
+                }
+            }
+        }
+        if let Some((_, f)) = best {
+            return f;
+        }
+    }
+    String::new()
+}
+
 pub fn dir_size(path: &Path, limit: usize) -> u64 {
     let mut total = 0u64;
     let mut seen = 0usize;
