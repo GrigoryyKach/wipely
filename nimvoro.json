@@ -1,0 +1,129 @@
+{
+  "schema": 1,
+  "id": "wipely",
+  "name": "Wipely",
+  "tagline": "Remove programs completely, with an undo",
+  "description": "Wipely is a deep uninstaller and junk cleaner. Pick a program, let its own uninstaller run, then review every trace it left behind: folders, shortcuts, registry keys, services, scheduled tasks and firewall rules. Nothing goes straight to deletion: leftovers move to a quarantine you can restore from, and a Windows restore point is offered before each removal. Install a program with tracking and Wipely records what its installer changed, so uninstalling it later removes exactly that. A junk cleaner clears temporary files and caches after an analysis that only reads. A protection list keeps Windows, drivers, security software and your documents out of reach, and a dry run shows what would happen without changing anything. Administrator rights are asked for only when a removal needs them, through a small helper that exits when the window closes. Everything stays on your PC.",
+  "features": [
+    {
+      "title": "Leftovers, reviewed by you",
+      "text": "After the uninstaller finishes, Wipely lists folders, shortcuts, registry keys, services and tasks with a confidence and a reason for each. Items shared with another program, and your documents, are shown but never ticked."
+    },
+    {
+      "title": "Quarantine and Undo",
+      "text": "Files and registry keys are moved or exported, not deleted. Undo restores a whole session or single items, and every file is checked against its saved SHA-256. A restore point is offered before each removal."
+    },
+    {
+      "title": "Install tracking",
+      "text": "Install with tracking and Wipely records the files, registry values, services and tasks the installer changed. Uninstalling later removes exactly that. Nothing runs in the background."
+    },
+    {
+      "title": "Junk cleaner",
+      "text": "Temporary files, caches, logs, crash dumps, the Recycle Bin and more, in Safe, Moderate and Advanced groups. Analysing only reads, and cookies, history and passwords are not reachable by any rule."
+    },
+    {
+      "title": "Large files",
+      "text": "The biggest files and folders of a drive. This view is read-only: you open the place in Explorer and decide yourself."
+    },
+    {
+      "title": "Dry run and a protection list",
+      "text": "Run the whole flow with a report and no changes. Windows folders, drivers, security software and the Microsoft registry areas cannot be selected, and the helper checks every path again."
+    }
+  ],
+  "category": "Utilities",
+  "accent": [
+    "#62d04f",
+    "#2e7d1c"
+  ],
+  "icon": "assets/icon.png",
+  "screenshots": [
+    "docs/screenshots/dark-en-list.png",
+    "docs/screenshots/dark-en-review.png",
+    "docs/screenshots/dark-en-quarantine.png",
+    "docs/screenshots/dark-en-tracked.png",
+    "docs/screenshots/dark-en-cleaner.png",
+    "docs/screenshots/light-en-list.png"
+  ],
+  "exe": "Wipely.exe",
+  "asset": "Wipely-win-x64.zip",
+  "platforms": [
+    "windows"
+  ],
+  "requirements": [
+    "Windows 10 (21H2) or 11, x64. Windows only",
+    "Removing system-wide items needs one administrator (UAC) prompt; Wipely.exe itself runs as a normal user"
+  ],
+  "settingsDir": "%APPDATA%\\Wipely",
+  "i18n": {
+    "ru": {
+      "tagline": "Полное удаление программ с возможностью отката",
+      "description": "Wipely — глубокий деинсталлятор и очистка мусора. Выберите программу, дайте её собственному деинсталлятору отработать и проверьте все следы, которые она оставила: папки, ярлыки, ключи реестра, службы, задачи планировщика и правила брандмауэра. Ничего не удаляется сразу: остатки уходят в карантин, откуда их можно вернуть, а перед каждым удалением предлагается точка восстановления Windows. Установите программу с отслеживанием, и Wipely запишет, что изменил установщик, чтобы потом удалить ровно это. Очистка мусора убирает временные файлы и кэши после анализа, который только читает. Список защиты не подпускает к Windows, драйверам, защитным программам и вашим документам, а пробный запуск показывает, что произойдёт, ничего не меняя. Права администратора запрашиваются только тогда, когда они нужны для удаления, через небольшой помощник, который закрывается вместе с окном. Всё остаётся на вашем ПК.",
+      "category": "Утилиты",
+      "features": [
+        {
+          "title": "Остатки — на вашей проверке",
+          "text": "Когда деинсталлятор закончит, Wipely покажет папки, ярлыки, ключи реестра, службы и задачи с уверенностью и причиной для каждого пункта. Пункты, общие с другой программой, и ваши документы показываются, но никогда не отмечаются."
+        },
+        {
+          "title": "Карантин и откат",
+          "text": "Файлы и ключи реестра переносятся или экспортируются, а не удаляются. Откат возвращает сеанс целиком или отдельные пункты, а каждый файл сверяется с сохранённым SHA-256. Перед каждым удалением предлагается точка восстановления."
+        },
+        {
+          "title": "Отслеживание установок",
+          "text": "Установите с отслеживанием, и Wipely запишет файлы, значения реестра, службы и задачи, которые изменил установщик. Потом удаление уберёт ровно это. Ничего не работает в фоне."
+        },
+        {
+          "title": "Очистка мусора",
+          "text": "Временные файлы, кэши, журналы, дампы сбоев, корзина и другое — в группах «Безопасно», «Умеренно» и «Расширенно». Анализ только читает, а куки, история и пароли недоступны ни одному правилу."
+        },
+        {
+          "title": "Крупные файлы",
+          "text": "Самые большие файлы и папки диска. Этот вид только для чтения: вы открываете место в Проводнике и решаете сами."
+        },
+        {
+          "title": "Пробный запуск и список защиты",
+          "text": "Весь процесс с отчётом и без изменений. Папки Windows, драйверы, защитные программы и области реестра Microsoft выбрать нельзя, а помощник заново проверяет каждый путь."
+        }
+      ],
+      "requirements": [
+        "Windows 10 (21H2) или 11, x64. Только Windows",
+        "Для общесистемных пунктов нужен один запрос прав администратора (UAC); сам Wipely.exe работает как обычный пользователь"
+      ]
+    },
+    "uk": {
+      "tagline": "Повне видалення програм із можливістю відкату",
+      "description": "Wipely — глибокий деінсталятор і очищення сміття. Виберіть програму, дайте її власному деінсталятору відпрацювати й перевірте всі сліди, які вона залишила: теки, ярлики, ключі реєстру, служби, завдання планувальника та правила брандмауера. Нічого не видаляється одразу: залишки йдуть у карантин, звідки їх можна повернути, а перед кожним видаленням пропонується точка відновлення Windows. Встановіть програму з відстеженням, і Wipely запише, що змінив інсталятор, щоб потім видалити саме це. Очищення сміття прибирає тимчасові файли та кеші після аналізу, який лише читає. Список захисту не підпускає до Windows, драйверів, захисних програм і ваших документів, а пробний запуск показує, що станеться, нічого не змінюючи. Права адміністратора запитуються лише тоді, коли вони потрібні для видалення, через невеликий помічник, який закривається разом із вікном. Усе залишається на вашому ПК.",
+      "category": "Утиліти",
+      "features": [
+        {
+          "title": "Залишки — на вашій перевірці",
+          "text": "Коли деінсталятор закінчить, Wipely покаже теки, ярлики, ключі реєстру, служби й завдання з упевненістю та причиною для кожного пункту. Пункти, спільні з іншою програмою, і ваші документи показуються, але ніколи не позначаються."
+        },
+        {
+          "title": "Карантин і відкат",
+          "text": "Файли та ключі реєстру переносяться або експортуються, а не видаляються. Відкат повертає сеанс цілком або окремі пункти, а кожен файл звіряється зі збереженим SHA-256. Перед кожним видаленням пропонується точка відновлення."
+        },
+        {
+          "title": "Відстеження встановлень",
+          "text": "Встановіть із відстеженням, і Wipely запише файли, значення реєстру, служби й завдання, які змінив інсталятор. Потім видалення прибере саме це. Нічого не працює у фоні."
+        },
+        {
+          "title": "Очищення сміття",
+          "text": "Тимчасові файли, кеші, журнали, дампи збоїв, кошик та інше — у групах «Безпечно», «Помірно» й «Розширено». Аналіз лише читає, а куки, історія й паролі недоступні жодному правилу."
+        },
+        {
+          "title": "Великі файли",
+          "text": "Найбільші файли й теки диска. Цей вигляд лише для читання: ви відкриваєте місце у Провіднику й вирішуєте самі."
+        },
+        {
+          "title": "Пробний запуск і список захисту",
+          "text": "Увесь процес зі звітом і без змін. Теки Windows, драйвери, захисні програми та області реєстру Microsoft вибрати не можна, а помічник заново перевіряє кожен шлях."
+        }
+      ],
+      "requirements": [
+        "Windows 10 (21H2) або 11, x64. Лише Windows",
+        "Для загальносистемних пунктів потрібен один запит прав адміністратора (UAC); сам Wipely.exe працює як звичайний користувач"
+      ]
+    }
+  }
+}

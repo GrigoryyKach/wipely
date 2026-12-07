@@ -6,7 +6,10 @@ A deep uninstaller and junk cleaner for Windows. Pick a program, let its own uni
 
 The look is the NIMVORO suite base: a graphite ramp in light and dark, IBM Plex Sans and Plex Mono (bundled, SIL Open Font License), hairlines instead of shadows and one green accent.
 
-This is version 0.3.1: the uninstaller, the junk cleaner and install tracking.
+Version 1.0.0: the uninstaller, the junk cleaner, install tracking and a short first-run introduction (three steps, skippable, shown once). It is released through the NIMVORO launcher; the release zip holds `Wipely.exe` and `WipelyHelper.exe`.
+
+![Programs](docs/screenshots/dark-en-list.png)
+![Review of the leftovers](docs/screenshots/dark-en-review.png)
 
 ## What it does
 
@@ -51,10 +54,31 @@ How it stays safe:
 
 ## Safety
 
-Wipely prefers leaving a trace over deleting something that is not the program's.
+Wipely prefers leaving a trace over deleting something that is not the program's. Four layers stand between a click and a loss:
 
-- **Protection list.** Windows folders, drivers, the Microsoft and system registry areas, Windows services, other users' profiles, browser profiles, the user's Documents, Desktop and Pictures, and Wipely's own data cannot be selected. The list works on resolved paths (junctions, short 8.3 names, `\\?\` prefixes, `..` and environment variables are resolved first) and it is checked again in the elevated helper, so a bug in the window cannot delete a protected item.
-- **Elevation only when needed.** `Wipely.exe` runs as a normal user. `WipelyHelper.exe` is started on demand with one UAC prompt, talks to the window over a named pipe that only your account can open (a random name and a random token), exits when the window closes or after 10 minutes idle, and has a small typed command set: there is no "run this command" and no "delete this path" without validation. The uninstall command is read from the registry by the helper, never taken from the window. There is no service and no scheduled task.
+1. **Restore point.** Before an uninstall removal Wipely offers a Windows System Restore point (ticked by default). Windows allows one per 24 hours by default; if it skips one, or System Restore is off, Wipely says so and asks before it continues.
+2. **Quarantine.** Nothing from an uninstall goes straight to deletion. Files and folders move to `%ProgramData%\Wipely\Quarantine\<session>`, registry keys and values are exported to `.reg`, services and tasks are saved with their configuration, and every file has a SHA-256 and its security descriptor in the manifest. **Undo** puts a whole session or single items back and verifies each file against its hash. Sessions are removed after 30 days (configurable, or never).
+3. **Protection list.** Windows folders, drivers, the Microsoft and system registry areas, Windows services, security software, other users' profiles, browser profiles, the user's Documents, Desktop and Pictures, and Wipely's own data cannot be selected. The list works on resolved paths (junctions, short 8.3 names, `\?\` prefixes, `..` and environment variables are resolved first) and it is checked again in the elevated helper, so a bug in the window cannot delete a protected item.
+4. **Dry run.** Runs the whole flow, shows exactly what would be removed and writes a report, but changes nothing and asks for no administrator rights.
+
+### What Wipely never touches
+
+- Windows itself, drivers, Windows services and the Microsoft registry areas.
+- Security software (Defender, third-party antivirus and firewalls).
+- Your documents, Desktop, Pictures, Downloads and other users' profiles.
+- Browser profiles: cookies, history, passwords and sessions are not reachable by any rule of the cleaner.
+- Running programs. Wipely never kills a process; a locked file is copied to quarantine and removed at the next restart, and Wipely says which program holds it.
+- Anything it cannot resolve to a real location: links (junctions and symlinks) are never followed or removed.
+- No shadow copies, no security settings, no startup entries, no scheduled tasks or services of its own.
+
+### Acting on what was checked
+
+The elevated helper never trusts a path after checking it. For the junk cleaner, the quarantine move and the restore alike, the file or folder is opened once without following links, the handle is compared with the location resolved beforehand, and the move, copy, delete or security change then acts on that handle. A restore reaches its destination through an open, verified handle of the parent folder, so a folder swapped for a junction after the check cannot redirect it. A file another program has open without sharing is not moved. The tests swap parents for junctions at the critical moment and check that nothing behind the junction is read, written or deleted.
+
+### Why administrator rights
+
+`Wipely.exe` runs as a normal user and can do everything that belongs to your own account. Services, scheduled tasks, `HKLM` keys, `Program Files`, `ProgramData`, the restore point and the quarantine folder need administrator rights, so Wipely starts `WipelyHelper.exe` on demand with one UAC prompt. You click it; Wipely never elevates itself. The helper talks to the window over a named pipe that only your account can open (a random name and a random token), exits when the window closes or after 10 minutes idle, and has a small typed command set: there is no "run this command" and no "delete this path" without validation. The uninstall command is read from the registry by the helper, never taken from the window. There is no service and no scheduled task, and nothing runs in the background.
+
 - **Neighbours.** When a vendor folder holds other installed programs, only the program's own subfolder is removed.
 - **Names are matched strictly.** Generic words, versions and short names never match, and nothing is matched on a Microsoft publisher by name alone.
 - **Local only.** No network access except the optional update check.
@@ -99,6 +123,10 @@ The unit tests only touch temporary folders. The real removals are tested inside
 ```
 
 This builds the test installers on first use (`testbed\build-testbed.ps1`, tools pinned and hash-checked), starts Windows Sandbox with networking off, runs all scenarios there, prints a summary and closes the Sandbox. Reports are written to `testbed\results`. It needs the optional Windows feature "Windows Sandbox".
+
+## License
+
+MIT, see [LICENSE](LICENSE). The bundled IBM Plex fonts are under the SIL Open Font License.
 
 ## Support
 

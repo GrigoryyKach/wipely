@@ -1,0 +1,78 @@
+name: Release
+
+# Builds Wipely.exe and WipelyHelper.exe (Windows only) and publishes one GitHub Release when a vX.Y.Z tag is pushed.
+# The NIMVORO launcher downloads Wipely-win-x64.zip from the release (the name is set in nimvoro.json).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Version matches the tag and the manifest
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          "VERSION=$v" >> $env:GITHUB_ENV
+          if ("${{ github.ref_type }}" -eq "tag" -and "${{ github.ref_name }}" -ne "v$v") {
+            throw "Tag ${{ github.ref_name }} does not match version $v"
+          }
+          $m = Get-Content nimvoro.json -Raw | ConvertFrom-Json
+          if ($m.asset -ne "Wipely-win-x64.zip") { throw "nimvoro.json asset is $($m.asset)" }
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Tests
+        run: cargo test --release
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pkg | Out-Null
+          Copy-Item target/release/Wipely.exe pkg/
+          Copy-Item target/release/WipelyHelper.exe pkg/
+          Compress-Archive -Path pkg/* -DestinationPath Wipely-win-x64.zip -Force
+          # The helper must sit next to the window exe, or the uninstall flow cannot start it.
+          $names = (Get-ChildItem pkg).Name | Sort-Object
+          if (($names -join ",") -ne "Wipely.exe,WipelyHelper.exe") { throw "Unexpected package content: $($names -join ', ')" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: Wipely-win-x64.zip
+          if-no-files-found: error
+
+  publish:
+    needs: [windows]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          tag="$REF_NAME"
+          if [[ "$tag" != v* ]]; then
+            tag="v$(grep -m1 -E '^version\s*=' Cargo.toml | sed -E 's/.*"(.+)".*/\1/')"
+          fi
+          gh release create "$tag" dist/Wipely-win-x64.zip --title "Wipely $tag" --generate-notes --verify-tag
