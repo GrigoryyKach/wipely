@@ -6,7 +6,10 @@ fn tdir(tag: &str) -> PathBuf {
     crate::paths::test_init();
     let d = std::env::temp_dir().join(format!("wipely-tracking-{}-{}-{}", tag, std::process::id(), random_hex(3)));
     std::fs::create_dir_all(&d).unwrap();
-    d
+    // CI temp folders come as 8.3 short names (RUNNER~1); the handle check compares with the long final path.
+    let long = std::fs::canonicalize(&d).unwrap();
+    let long = long.to_string_lossy();
+    PathBuf::from(long.strip_prefix(r"\\?\").unwrap_or(&long).to_string())
 }
 
 fn item(id: u32, kind: Kind, target: &str) -> TItem {
