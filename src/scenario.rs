@@ -609,6 +609,8 @@ pub fn run_scenario(name: &str, report: &Path) -> i32 {
         "track_tamper" => track_sc::sc_track_tamper(),
         "track_resume" => track_sc::sc_track_resume(),
         "track_nojournal" => track_sc::sc_track_nojournal(),
+        "track_msi" => track_sc::sc_track_msi(),
+        "track_shared" => track_sc::sc_track_shared(),
         other => {
             let mut r = Report::new(other);
             r.check("known scenario", false, "unknown scenario name");

@@ -32,15 +32,41 @@ fn start(r: &mut Report, c: &Client, name: &str, installer: &str) -> Option<Stri
     }
 }
 
+struct Run {
+    ok: bool,
+    max_alive: usize,
+    saw_msiexec: bool,
+    saw_service: bool,
+    timeline: Vec<String>,
+    /// Seconds from the exit of the started process to the end of the watching.
+    after_exit: u64,
+}
+
 /// Runs an installer as a child of this process and follows its tree until it has ended.
-fn run_tree(exe: &str, args: &[&str]) -> (bool, usize) {
+fn run_tree_ex(exe: &str, args: &[&str]) -> Run {
     let mut w = Watcher::new(std::process::id());
-    let Ok(mut child) = std::process::Command::new(exe).args(args).spawn() else { return (false, 0) };
+    let Ok(mut child) = std::process::Command::new(exe).args(args).spawn() else { return Run { ok: false, max_alive: 0, saw_msiexec: false, saw_service: false, timeline: vec![], after_exit: 0 } };
     let t0 = std::time::Instant::now();
     let mut quiet = None::<std::time::Instant>;
     let mut max_alive = 0;
+    let mut ok = true;
+    let mut timeline = Vec::new();
+    let mut child_gone = false;
+    let mut exit_at = None::<std::time::Duration>;
+    let mut last_log = 0u64;
     loop {
         let p = w.poll();
+        if !child_gone {
+            if let Ok(Some(st)) = child.try_wait() {
+                child_gone = true;
+                exit_at = Some(t0.elapsed());
+                timeline.push(format!("{} s: the started process {} exited with {:?}", t0.elapsed().as_secs(), child.id(), st.code()));
+            }
+        }
+        if t0.elapsed().as_secs() >= last_log + 30 {
+            last_log = t0.elapsed().as_secs();
+            timeline.push(format!("{} s: {} alive {:?}", last_log, p.alive, w.alive_names()));
+        }
         max_alive = max_alive.max(p.alive);
         if p.seen && p.alive == 0 {
             if quiet.get_or_insert_with(std::time::Instant::now).elapsed().as_secs() >= 3 {
@@ -51,12 +77,18 @@ fn run_tree(exe: &str, args: &[&str]) -> (bool, usize) {
         }
         if t0.elapsed().as_secs() > 240 {
             let _ = child.kill();
-            return (false, max_alive);
+            ok = false;
+            break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        std::thread::sleep(std::time::Duration::from_millis(300));
     }
     let _ = child.wait();
-    (true, max_alive)
+    Run { ok, max_alive, saw_msiexec: w.saw_msiexec, saw_service: w.saw_msi_service, timeline, after_exit: exit_at.map(|e| t0.elapsed().saturating_sub(e).as_secs()).unwrap_or(0) }
+}
+
+fn run_tree(exe: &str, args: &[&str]) -> (bool, usize) {
+    let r = run_tree_ex(exe, args);
+    (r.ok, r.max_alive)
 }
 
 struct Draft {
@@ -99,6 +131,16 @@ fn preselected(d: &Draft) -> Vec<u32> {
 
 /// Uninstalls from the record alone (as a program without an uninstall entry): nothing else is run.
 fn uninstall(r: &mut Report, c: &Client, rid: &str, label: &str) -> Option<flow::Committed> {
+    uninstall_with(r, c, rid, label, false).map(|u| u.committed)
+}
+
+struct Un {
+    committed: flow::Committed,
+    uninstall_exit: Option<u32>,
+}
+
+/// `linked`: the record is attached to the program's own uninstall entry, so its uninstaller runs first.
+fn uninstall_with(r: &mut Report, c: &Client, rid: &str, label: &str, linked: bool) -> Option<Un> {
     let Ok(Response::TrackedList { records, problems }) = c.call(Request::TrackList) else {
         r.check(&format!("{}: records listed", label), false, "");
         return None;
@@ -106,15 +148,24 @@ fn uninstall(r: &mut Report, c: &Client, rid: &str, label: &str) -> Option<flow:
     r.check(&format!("{}: no record was refused", label), problems.is_empty(), format!("{:?}", problems));
     let recs: Vec<TrackedSummary> = records.into_iter().filter(|x| x.id == rid).collect();
     r.check(&format!("{}: the record is listed", label), recs.len() == 1, "");
-    let mut progs = Vec::new();
+    let mut progs = if linked { programs::list_win32() } else { Vec::new() };
     // The summary of a record that has a live uninstall entry would link to that entry; a program of its own is wanted here.
     let mut recs = recs;
-    for x in &mut recs {
-        x.link_keys.clear();
+    if !linked {
+        for x in &mut recs {
+            x.link_keys.clear();
+        }
     }
     crate::tracking::merge_tracked(&mut progs, &recs);
-    let Some(p) = progs.first() else { return None };
-    r.check(&format!("{}: it appears in the program list as tracked", label), p.source == crate::programs::Source::Tracked, "");
+    let Some(p) = (if linked { find(&progs, label.split(" (").next().unwrap_or(label)) } else { progs.first() }) else {
+        r.check(&format!("{}: the program is in the list", label), false, "");
+        return None;
+    };
+    if !linked {
+        r.check(&format!("{}: it appears in the program list as tracked", label), p.source == crate::programs::Source::Tracked, "");
+    } else {
+        r.check(&format!("{}: the record is linked to the program's uninstall entry", label), crate::tracking::tracked_marker(p).is_some(), "");
+    }
     let mut rp = None;
     let opts = mod_opts();
     let prepared = match flow::prepare(c, p, &progs, &opts, &mut rp, &mut |_| true) {
@@ -132,7 +183,7 @@ fn uninstall(r: &mut Report, c: &Client, rid: &str, label: &str) -> Option<flow:
                 r.note(format!("{}: not removed: {} ({})", label, i.target, i.note));
             }
             r.check(&format!("{}: every selected item was removed", label), x.results.iter().all(|i| i.ok), "");
-            Some(x)
+            Some(Un { committed: x, uninstall_exit: prepared.uninstall_exit })
         }
         Err(e) => {
             r.check(&format!("{}: commit", label), false, e);
@@ -329,7 +380,7 @@ pub fn sc_track_tamper() -> Report {
     let _ = std::fs::remove_file(probe);
     // A record that names protected items.
     let rec = |id: &str, name: &str, items: Vec<crate::tracking::TItem>| crate::tracking::TrackedRecord { version: 1, id: id.into(), name: name.into(), installer: "x.exe".into(), started: 1, finished: 2, method: "usn".into(), notes: vec![], link_keys: vec![], items };
-    let it = |id: u32, kind: Kind, target: &str| crate::tracking::TItem { id, kind, change: crate::tracking::Change::Created, target: target.into(), value: None, size: 0, mtime: 0, conf: Confidence::High, confirmed: false, why: "x".into(), old: None, new: None };
+    let it = |id: u32, kind: Kind, target: &str| crate::tracking::TItem { id, kind, change: crate::tracking::Change::Created, target: target.into(), value: None, size: 0, mtime: 0, conf: Confidence::High, confirmed: false, why: "x".into(), old: None, new: None, members: None };
     let evil = rec("tevil-1", "Evil", vec![it(1, Kind::Dir, "C:\\Windows\\System32"), it(2, Kind::File, "C:\\Windows\\System32\\kernel32.dll"), it(3, Kind::RegKey, "HKLM\\SYSTEM\\CurrentControlSet\\Control"), it(4, Kind::Service, "RpcSs")]);
     r.check("a record is written by the helper's own store", store.save(&evil).is_ok(), "");
     let q = c.call(Request::Quarantine { program: "Evil".into(), restore_point: String::new(), items: vec![], dry_run: false, tracked: Some(TrackedSel { record_id: "tevil-1".into(), item_ids: vec![1, 2, 3, 4], others: vec![] }) });
@@ -385,5 +436,94 @@ pub fn sc_track_resume() -> Report {
     r.check("a session id that does not exist is refused", matches!(c2.call(Request::TrackResume { id: "t0-none".into() }), Ok(Response::Err { .. })), "");
     let _ = c2.call(Request::TrackCancel { id });
     let _ = std::fs::remove_dir_all("C:\\Portable");
+    r.finish()
+}
+
+/// A tracked MSI: the watcher follows msiexec and the Windows Installer service process, ends by itself, and the
+/// tracked uninstall (the program's own MSI uninstaller first, then what the record lists) leaves no created trace.
+pub fn sc_track_msi() -> Report {
+    let mut r = Report::new("track_msi");
+    let c = Client::local();
+    r.check("test setup: Bluefin Mark is not installed yet", existing(&BLUEFIN).is_empty(), format!("{:?}", existing(&BLUEFIN)));
+    let msi = format!("{}\\BluefinMark.msi", OUT);
+    let Some(id) = start(&mut r, &c, "Bluefin Mark", "BluefinMark.msi") else { return r.finish() };
+    let t0 = std::time::Instant::now();
+    let run = run_tree_ex("msiexec.exe", &["/i", &msi, "/qn", "/norestart"]);
+    r.check("msiexec ran and the process tree ended by itself", run.ok, "");
+    r.check("the watcher followed msiexec", run.saw_msiexec, "");
+    r.check("the watcher saw the Windows Installer service process work", run.saw_service, "");
+    for l in &run.timeline {
+        r.note(format!("msi timeline: {}", l));
+    }
+    r.note(format!("msi: the tree ended after {} s, up to {} processes", t0.elapsed().as_secs(), run.max_alive));
+    r.check("the watcher ended by itself soon after msiexec exited (it does not wait for the idle service process)", run.after_exit <= 15, format!("{} s after the exit", run.after_exit));
+    r.check("the MSI really installed (its folder exists)", !existing(&BLUEFIN).is_empty(), "");
+    let Some(d) = finish(&mut r, &c, &id, "Bluefin Mark") else { return r.finish() };
+    r.check("the install folder is found", d.items.iter().any(|i| i.kind == Kind::Dir && i.target.contains("WipelyTestlab\\BluefinMark")), "");
+    r.check("the uninstall entry is found", d.items.iter().any(|i| i.kind == Kind::RegKey && i.target.to_lowercase().contains("uninstall")), "");
+    r.check("the file association is found", d.items.iter().any(|i| i.target.contains(".bfmk")), "");
+    r.check("the neighbour's items are not in the result", !d.items.iter().any(|i| i.target.contains(GARNET.dir) && i.confidence == Confidence::High), "");
+    let keep = preselected(&d);
+    let Some(rid) = save(&mut r, &c, &d, &keep, "Bluefin Mark (tracked)") else { return r.finish() };
+    let Some(x) = uninstall_with(&mut r, &c, &rid, "Bluefin Mark", true) else { return r.finish() };
+    r.check("the MSI uninstaller finished", matches!(x.uninstall_exit, Some(0) | Some(3010) | Some(1641)), format!("{:?}", x.uninstall_exit));
+    no_traces(&mut r, &BLUEFIN);
+    let all = programs::list_win32();
+    r.check("the program is gone from the list", find(&all, BLUEFIN.name).is_none(), "");
+    neighbour_intact(&mut r);
+    r.finish()
+}
+
+/// Tracked install of app A under a new vendor (ProgramData folder, HKLM and HKCU vendor keys, AppData), then a
+/// normal install of app B under the same vendor, then the tracked uninstall of A: B must survive completely.
+pub fn sc_track_shared() -> Report {
+    const V: &str = "WipelyShareVendor";
+    let mut r = Report::new("track_shared");
+    let c = Client::local();
+    let pd = format!("{}\\{}", env("ProgramData"), V);
+    let app = format!("{}\\{}", env("APPDATA"), V);
+    let hklm_v = format!("SOFTWARE\\{}", V);
+    r.check("test setup: the vendor is not on the PC yet", !Path::new(&pd).exists() && !Path::new(&app).exists() && !key_exists(Hive::Hklm, &hklm_v) && !key_exists(Hive::Hkcu, &hklm_v), "");
+    let src = format!("{}\\WipelyTestApp.exe", OUT);
+    let first_run = |who: &str| std::process::Command::new(&src).args(["--first-run", V, who]).status().map(|s| s.success()).unwrap_or(false);
+    let Some(id) = start(&mut r, &c, "Share A", "setup.exe") else { return r.finish() };
+    // App A "installs": it creates the vendor folder, the vendor keys and its own parts.
+    let _ = std::fs::create_dir_all(format!("{}\\A\\data", pd));
+    let _ = std::fs::copy(&src, format!("{}\\A\\A.exe", pd));
+    let _ = std::fs::write(format!("{}\\A\\data\\a.bin", pd), vec![1u8; 512]);
+    let _ = std::fs::write(format!("{}\\common.dll", pd), vec![2u8; 512]);
+    set_hklm(&format!("{}\\A", hklm_v), "InstallDir", &format!("{}\\A", pd));
+    set_hklm(&hklm_v, "Version", "1");
+    r.check("app A's first run", first_run("A"), "");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let Some(d) = finish(&mut r, &c, &id, "Share A") else { return r.finish() };
+    let has = |kind: Kind, end: &str| d.items.iter().any(|i| i.kind == kind && i.target.to_lowercase().ends_with(&end.to_lowercase()));
+    r.check("the ProgramData vendor folder is recorded", has(Kind::Dir, &format!("\\{}", V)) && d.items.iter().any(|i| i.target.eq_ignore_ascii_case(&pd)), "");
+    r.check("the HKLM vendor key is recorded", d.items.iter().any(|i| i.kind == Kind::RegKey && i.target.eq_ignore_ascii_case(&format!("HKLM\\{}", hklm_v))), "");
+    let keep: Vec<u32> = d.items.iter().filter(|i| i.target.to_lowercase().contains(&V.to_lowercase())).map(|i| i.id).collect();
+    let Some(rid) = save(&mut r, &c, &d, &keep, "Share A (tracked)") else { return r.finish() };
+    // App B is installed normally (not tracked) later, under the same vendor key and the same folders.
+    let _ = std::fs::create_dir_all(format!("{}\\B", pd));
+    let _ = std::fs::copy(&src, format!("{}\\B\\B.exe", pd));
+    let _ = std::fs::write(format!("{}\\B\\b.cfg", pd), "keep me");
+    set_hklm(&format!("{}\\B", hklm_v), "InstallDir", &format!("{}\\B", pd));
+    set_hklm(&hklm_v, "Telemetry", "on");
+    r.check("app B's first run", first_run("B"), "");
+    // The tracked uninstall of A.
+    uninstall_with(&mut r, &c, &rid, "Share A", false);
+    r.check("A's own folder and its files are gone", !Path::new(&format!("{}\\A", pd)).exists() && !Path::new(&format!("{}\\common.dll", pd)).exists(), "");
+    r.check("A's HKLM key and value are gone", !key_exists(Hive::Hklm, &format!("{}\\A", hklm_v)) && hklm_str(&hklm_v, "Version").is_none(), "");
+    r.check("A's AppData folder and HKCU key are gone", !Path::new(&format!("{}\\A", app)).exists() && !key_exists(Hive::Hkcu, &format!("{}\\A", hklm_v)), "");
+    r.check("the vendor containers are still there", Path::new(&pd).exists() && Path::new(&app).exists() && key_exists(Hive::Hklm, &hklm_v) && key_exists(Hive::Hkcu, &hklm_v), "");
+    r.check("B's files in ProgramData survive", Path::new(&format!("{}\\B\\B.exe", pd)).exists() && std::fs::read_to_string(format!("{}\\B\\b.cfg", pd)).is_ok_and(|s| s == "keep me"), "");
+    r.check("B's HKLM key and the shared value survive", hklm_str(&format!("{}\\B", hklm_v), "InstallDir").is_some() && hklm_str(&hklm_v, "Telemetry").as_deref() == Some("on"), "");
+    r.check("B's AppData settings and HKCU key survive", Path::new(&format!("{}\\B\\settings.ini", app)).exists() && key_exists(Hive::Hkcu, &format!("{}\\B", hklm_v)), "");
+    let launch = std::process::Command::new(format!("{}\\B\\B.exe", pd)).arg("--first-run").args([V, "B"]).status().map(|s| s.success()).unwrap_or(false);
+    r.check("B still starts", launch, "");
+    // Clean up the test vendor.
+    let _ = std::fs::remove_dir_all(&pd);
+    let _ = std::fs::remove_dir_all(&app);
+    let _ = delete_tree(Hive::Hklm, &hklm_v);
+    let _ = delete_tree(Hive::Hkcu, &hklm_v);
     r.finish()
 }

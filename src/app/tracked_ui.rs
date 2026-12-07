@@ -88,10 +88,10 @@ pub(super) fn marker_read() -> Option<(String, String)> {
     (!id.is_empty() && id.len() < 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).then_some((id, name))
 }
 
-fn pick_installer(title: &str) -> Option<PathBuf> {
+fn pick_installer(title: &str, setup: &str, all: &str) -> Option<PathBuf> {
     use windows_sys::Win32::UI::Controls::Dialogs::*;
     let mut file = [0u16; 1024];
-    let filter: Vec<u16> = "Setup files\0*.exe;*.msi\0All files\0*.*\0\0".encode_utf16().collect();
+    let filter: Vec<u16> = format!("{}\0*.exe;*.msi\0{}\0*.*\0\0", setup, all).encode_utf16().collect();
     let t = wipely::util::wide(title);
     let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
     ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
@@ -342,8 +342,8 @@ impl App {
             Stage::Idle => self.track_idle(ui, p, ctx),
             Stage::Preparing(_) => {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().color(p.accent));
-                    ui.add_space(6.0);
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.add(egui::Spinner::new().size(16.0).color(p.accent));
                     body(ui, s.t_preparing, p);
                 });
                 ui.add_space(12.0);
@@ -354,15 +354,15 @@ impl App {
             Stage::Running { .. } => self.track_running(ui, p, ctx),
             Stage::Finishing => {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().color(p.accent));
-                    ui.add_space(6.0);
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.add(egui::Spinner::new().size(16.0).color(p.accent));
                     body(ui, s.t_finishing, p);
                 });
             }
             Stage::Review(_) => self.track_review(ui, p, ctx),
             Stage::Failed(e) => {
                 let e = e.clone();
-                ui.add(egui::Label::new(RichText::new(&e).font(theme::reg(13.5)).color(p.negative)).wrap());
+                ui.add(egui::Label::new(RichText::new(wipely::msg::tr(&e, self.lang.code())).font(theme::reg(13.5)).color(p.negative)).wrap());
                 ui.add_space(10.0);
                 if theme::button(ui, s.close, Btn::Secondary, p).clicked() {
                     self.track.stage = Stage::Idle;
@@ -387,9 +387,9 @@ impl App {
             ui.add_space(4.0);
             theme::hint(ui, s.t_drop, p);
             if pick {
-                let (tx, ctx, title) = (self.tx.clone(), ctx.clone(), s.t_pick.to_string());
+                let (tx, ctx, title, setup, all) = (self.tx.clone(), ctx.clone(), s.t_pick.to_string(), s.t_pick_setup.to_string(), s.t_pick_all.to_string());
                 std::thread::spawn(move || {
-                    if let Some(f) = pick_installer(&title) {
+                    if let Some(f) = pick_installer(&title, &setup, &all) {
                         let _ = tx.send(Msg::Track(TrackMsg::Picked(f)));
                         ctx.request_repaint();
                     }
@@ -426,7 +426,7 @@ impl App {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             ui.label(RichText::new(&r.name).font(theme::medium(15.0)).color(p.text));
-                            theme::meta(ui, &format!("{}  ·  {}", wipely::util::format_local(r.finished), r.installer), p);
+                            theme::meta(ui, &if r.installer.is_empty() { wipely::util::format_local(r.finished) } else { format!("{}  ·  {}", wipely::util::format_local(r.finished), r.installer) }, p);
                             theme::hint(ui, &s.t_summary.replace("{files}", &r.files.to_string()).replace("{reg}", &r.registry.to_string()).replace("{other}", &r.other.to_string()), p);
                             theme::hint(ui, if r.method == "usn" { s.t_method_usn } else { s.t_method_snap }, p);
                         });
@@ -469,17 +469,21 @@ impl App {
         theme::card(p).inner_margin(Margin::symmetric(20, 16)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().color(p.accent));
-                ui.add_space(6.0);
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.add(egui::Spinner::new().size(16.0).color(p.accent));
                 ui.label(RichText::new(s.t_running_title.replace("{name}", &name)).font(theme::medium(17.0)).color(p.text));
             });
             ui.add_space(8.0);
             body(ui, if with_installer { s.t_running_installer } else { s.t_running_manual }, p);
             ui.add_space(8.0);
-            theme::meta(ui, &format!("{}  ·  {}:{:02}  ·  {}", s.t_seen.replace("{n}", &files.to_string()), secs / 60, secs % 60, if alive > 0 { format!("{} ▸", alive) } else { String::new() }), p);
+            let mut parts = vec![s.t_seen.replace("{n}", &files.to_string()), s.t_elapsed.replace("{time}", &format!("{}:{:02}", secs / 60, secs % 60))];
+            if alive > 0 {
+                parts.push(s.t_procs.replace("{n}", &alive.to_string()));
+            }
+            theme::meta(ui, &parts.join("  ·  "), p);
             if wrapped {
                 ui.add_space(4.0);
-                ui.label(RichText::new("The change journal wrapped: the file list may be incomplete.").font(theme::reg(13.0)).color(p.warning));
+                ui.label(RichText::new(s.t_wrapped).font(theme::reg(13.0)).color(p.warning));
             }
         });
         ui.add_space(12.0);
@@ -497,23 +501,27 @@ impl App {
 
     fn track_review(&mut self, ui: &mut Ui, p: &Pal, ctx: &egui::Context) {
         let s = self.s();
+        let lang_code = self.lang.code();
         let Stage::Review(r) = &mut self.track.stage else { return };
         let (mut save, mut discard) = (false, false);
         ui.label(RichText::new(s.t_review_title).font(theme::medium(17.0)).color(p.text));
         ui.add_space(4.0);
         ui.add(egui::Label::new(RichText::new(s.t_review_hint).font(theme::reg(13.0)).color(p.text2)).wrap());
-        theme::meta(ui, &format!("{}  ·  {} s  ·  {} / {}", if r.d.method == "usn" { s.t_method_usn } else { s.t_method_snap }, r.d.stats.baseline_ms / 1000, r.d.stats.reg_keys, r.d.stats.reg_values), p);
+        let method = if r.d.method == "usn" { s.t_method_usn } else { s.t_method_snap };
+        let mut mc = method.chars();
+        let method = mc.next().map(|f| f.to_uppercase().collect::<String>() + mc.as_str()).unwrap_or_default();
+        theme::meta(ui, &s.t_stats.replace("{method}", &method).replace("{sec}", &(r.d.stats.baseline_ms / 1000).to_string()).replace("{keys}", &r.d.stats.reg_keys.to_string()).replace("{values}", &r.d.stats.reg_values.to_string()), p);
         for n in r.d.notes.iter().filter(|n| !n.contains("do not say which program")) {
-            ui.add(egui::Label::new(RichText::new(n).font(theme::reg(12.5)).color(p.muted)).wrap());
+            ui.add(egui::Label::new(RichText::new(wipely::msg::tr(n, lang_code)).font(theme::reg(12.5)).color(p.muted)).wrap());
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new(s.t_name).font(theme::reg(13.5)).color(p.text2));
-            theme::field_frame(p).inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut r.name).font(theme::reg(14.0)).desired_width(300.0).frame(egui::Frame::NONE));
+            theme::field_frame(p).inner_margin(Margin::symmetric(10, 0)).show(ui, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut r.name).font(theme::reg(14.0)).desired_width(300.0).min_size(vec2(300.0, 30.0)).align(egui::Align2::LEFT_CENTER).frame(egui::Frame::NONE));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                theme::meta(ui, &format!("{}/{}", r.sel.len(), r.d.items.len()), p);
+                theme::meta(ui, &s.t_sel_count.replace("{n}", &r.sel.len().to_string()).replace("{total}", &r.d.items.len().to_string()), p);
             });
         });
         ui.add_space(8.0);
@@ -554,10 +562,10 @@ impl App {
                             }
                             ui.add_sized([62.0, 18.0], egui::Label::new(RichText::new(conf_name(it.confidence, s)).font(theme::reg(12.5)).color(conf_color(it.confidence, p))));
                             let name = match (&it.kind, &it.value) {
-                                (SKind::RegValue, Some(v)) => format!("{} [{}]", it.target, v),
+                                (SKind::RegValue, Some(v)) => if v.is_empty() { format!("{} {}", it.target, s.t_default_value) } else { format!("{} [{}]", it.target, v) },
                                 _ => it.target.clone(),
                             };
-                            ui.label(RichText::new(truncate_mid(&name, 92)).font(theme::mono(12.5)).color(p.text)).on_hover_text(format!("{}\n{}", name, it.reason));
+                            ui.label(RichText::new(truncate_mid(&name, 92)).font(theme::mono(12.5)).color(p.text)).on_hover_text(format!("{}\n{}", name, wipely::msg::tr(&it.reason, lang_code)));
                             if it.listed_only {
                                 theme::meta(ui, s.t_listed, p);
                             }

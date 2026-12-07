@@ -89,6 +89,97 @@ pub struct TItem {
     pub old: Option<RegData>,
     /// The value the installer wrote (created and modified values).
     pub new: Option<RegData>,
+    /// What a created folder or registry key held when the session ended (names only), so a later uninstall can tell
+    /// the install's own parts from what another program added there afterwards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub members: Option<Members>,
+}
+
+/// Names inside a created folder or key. Paths are relative to the container, registry values are `(key, name)`.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Members {
+    pub list: Vec<String>,
+    #[serde(default)]
+    pub vals: Vec<(String, String)>,
+    /// More entries than the limit: the list is incomplete and cannot prove that something is foreign.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+pub const MAX_MEMBERS: usize = 100_000;
+
+impl Members {
+    fn count(&self) -> usize {
+        self.list.len() + self.vals.len()
+    }
+}
+
+fn low_rel(s: &str) -> String {
+    s.to_lowercase()
+}
+
+/// Everything below a folder, relative paths. Links are listed but never entered.
+pub fn dir_members(root: &Path) -> Members {
+    let mut m = Members::default();
+    let mut stack = vec![(root.to_path_buf(), String::new())];
+    while let Some((d, rel)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let r = if rel.is_empty() { name.clone() } else { format!("{}\\{}", rel, name) };
+            if m.count() >= MAX_MEMBERS {
+                m.truncated = true;
+                return m;
+            }
+            let Ok(ft) = e.file_type() else { continue };
+            let link = ft.is_symlink() || is_reparse(&e.path());
+            m.list.push(r.clone());
+            if ft.is_dir() && !link {
+                stack.push((e.path(), r));
+            }
+        }
+    }
+    m
+}
+
+/// Every subkey and value below a registry key, relative to it (the key's own values have the key `""`).
+pub fn key_members(key: &str) -> Members {
+    let mut m = Members::default();
+    let Some((h, sub)) = split_key(key) else { return m };
+    let mut stack = vec![String::new()];
+    while let Some(rel) = stack.pop() {
+        let full = if rel.is_empty() { sub.clone() } else { format!("{}\\{}", sub, rel) };
+        let Some(k) = Key::open(h, &full) else { continue };
+        for n in k.value_names() {
+            if m.count() >= MAX_MEMBERS {
+                m.truncated = true;
+                return m;
+            }
+            m.vals.push((rel.clone(), n));
+        }
+        for c in k.subkeys() {
+            if m.count() >= MAX_MEMBERS {
+                m.truncated = true;
+                return m;
+            }
+            let r = if rel.is_empty() { c } else { format!("{}\\{}", rel, c) };
+            m.list.push(r.clone());
+            stack.push(r);
+        }
+    }
+    m
+}
+
+fn validate_members(m: &Members) -> Result<(), String> {
+    if m.count() > MAX_MEMBERS {
+        return Err("too many members".into());
+    }
+    let ok = |s: &str| clean_text(s, 1024) && !s.split(['\\', '/']).any(|c| c == "..");
+    if m.list.iter().any(|s| s.is_empty() || !ok(s)) || m.vals.iter().any(|(k, n)| !ok(k) || !clean_text(n, 16_400)) {
+        return Err("bad member name".into());
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -186,6 +277,15 @@ fn validate_item(it: &TItem) -> Result<(), String> {
     for d in [&it.old, &it.new].into_iter().flatten() {
         if !valid_regdata(d) {
             return Err("bad registry data".into());
+        }
+    }
+    if let Some(m) = &it.members {
+        if !matches!(it.kind, Kind::Dir | Kind::RegKey) || it.change != Change::Created {
+            return Err("members on an item that is not a created folder or key".into());
+        }
+        validate_members(m)?;
+        if it.kind == Kind::Dir && !m.vals.is_empty() {
+            return Err("registry values in a folder".into());
         }
     }
     match it.kind {
@@ -489,6 +589,9 @@ pub enum Action {
     Remove(ItemSpec),
     /// Put an old value back (the current value is still the one the installer wrote).
     Restore { key: String, name: String, old: RegData, new: RegData },
+    /// A created folder or key now also holds things the install did not create: only the recorded parts go, the
+    /// container stays.
+    Parts(Vec<ItemSpec>),
     /// Listed, not touched.
     Keep(String),
 }
@@ -536,6 +639,127 @@ fn later_user_data(dir: &Path, after: u64) -> bool {
         }
     }
     false
+}
+
+/// What is in a created container now that the record does not list, and the recorded parts that can go without
+/// touching it. `None` when the record cannot tell (no list, or the list was cut short).
+struct Split {
+    /// Entries (relative, lowercase) that are not in the record.
+    foreign: usize,
+    parts: Vec<ItemSpec>,
+}
+
+fn ancestors_into(set: &mut std::collections::HashSet<String>, rel: &str) {
+    let mut cur = rel;
+    while let Some((p, _)) = cur.rsplit_once('\\') {
+        set.insert(p.to_string());
+        cur = p;
+    }
+    set.insert(String::new());
+}
+
+fn split_dir(root: &str, m: &Members) -> Option<Split> {
+    if m.truncated {
+        return None;
+    }
+    let rec: std::collections::HashSet<String> = m.list.iter().map(|x| low_rel(x)).collect();
+    let now = dir_members(Path::new(root));
+    if now.truncated {
+        return None;
+    }
+    let mut dirty = std::collections::HashSet::new();
+    let mut foreign = 0;
+    for e in &now.list {
+        let l = low_rel(e);
+        if !rec.contains(&l) {
+            foreign += 1;
+            ancestors_into(&mut dirty, &l);
+        }
+    }
+    let mut parts = Vec::new();
+    if foreign > 0 {
+        // Walk the recorded entries that are still there; a recorded folder that now holds foreign entries is entered.
+        let mut stack = vec![String::new()];
+        while let Some(rel) = stack.pop() {
+            let dir = if rel.is_empty() { PathBuf::from(root) } else { Path::new(root).join(&rel) };
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                let r = if rel.is_empty() { name } else { format!("{}\\{}", rel, name) };
+                let l = low_rel(&r);
+                if !rec.contains(&l) {
+                    continue;
+                }
+                let Ok(ft) = e.file_type() else { continue };
+                let is_dir = ft.is_dir() && !ft.is_symlink() && !is_reparse(&e.path());
+                if is_dir && dirty.contains(&l) {
+                    stack.push(r);
+                } else {
+                    parts.push(ItemSpec { kind: if is_dir { Kind::Dir } else { Kind::File }, target: e.path().to_string_lossy().to_string(), value: None });
+                }
+            }
+        }
+    }
+    Some(Split { foreign, parts })
+}
+
+fn split_key_tree(key: &str, m: &Members) -> Option<Split> {
+    if m.truncated {
+        return None;
+    }
+    let rec_k: std::collections::HashSet<String> = m.list.iter().map(|x| low_rel(x)).collect();
+    let rec_v: std::collections::HashSet<(String, String)> = m.vals.iter().map(|(k, n)| (low_rel(k), low_rel(n))).collect();
+    let now = key_members(key);
+    if now.truncated {
+        return None;
+    }
+    let mut dirty = std::collections::HashSet::new();
+    let mut foreign = 0;
+    for k in &now.list {
+        let l = low_rel(k);
+        if !rec_k.contains(&l) {
+            foreign += 1;
+            ancestors_into(&mut dirty, &l);
+        }
+    }
+    for (k, n) in &now.vals {
+        let (lk, ln) = (low_rel(k), low_rel(n));
+        if !rec_v.contains(&(lk.clone(), ln)) {
+            foreign += 1;
+            dirty.insert(lk.clone());
+            ancestors_into(&mut dirty, &lk);
+        }
+    }
+    let mut parts = Vec::new();
+    if foreign > 0 {
+        let sub_of = |rel: &str| if rel.is_empty() { key.to_string() } else { format!("{}\\{}", key, rel) };
+        let mut stack = vec![String::new()];
+        while let Some(rel) = stack.pop() {
+            // The container itself is never a part: its recorded values go one by one.
+            for (k, n) in &now.vals {
+                if low_rel(k) == low_rel(&rel) && rec_v.contains(&(low_rel(k), low_rel(n))) && !n.is_empty() {
+                    parts.push(ItemSpec { kind: Kind::RegValue, target: sub_of(&rel), value: Some(n.clone()) });
+                }
+            }
+            let prefix = if rel.is_empty() { String::new() } else { format!("{}\\", rel) };
+            for c in &now.list {
+                let Some(rest) = low_rel(c).strip_prefix(&low_rel(&prefix)).map(|x| x.to_string()) else { continue };
+                if rest.contains('\\') || rest.is_empty() {
+                    continue;
+                }
+                let l = low_rel(c);
+                if !rec_k.contains(&l) {
+                    continue;
+                }
+                if dirty.contains(&l) {
+                    stack.push(c.clone());
+                } else {
+                    parts.push(ItemSpec { kind: Kind::RegKey, target: sub_of(c), value: None });
+                }
+            }
+        }
+    }
+    Some(Split { foreign, parts })
 }
 
 fn tasks_root() -> PathBuf {
@@ -602,9 +826,25 @@ fn eval_one(r: &TrackedRecord, t: &TItem, others: &[Other]) -> Option<Eval> {
                 it.user_data = true;
                 it.reason = format!("{}; changed since the install, so it is not selected", it.reason);
             }
-            if t.kind == Kind::Dir && later_user_data(p, r.finished) {
-                it.user_data = true;
-                it.reason = format!("{}; it holds files that appeared after the install, so it is not selected", it.reason);
+            if t.kind == Kind::Dir {
+                match t.members.as_ref().and_then(|m| split_dir(&t.target, m)) {
+                    Some(sp) if sp.foreign > 0 => {
+                        it.reason = format!("{}; it also holds things this install did not create, so only the recorded parts are removed and the folder stays", it.reason);
+                        if sp.parts.is_empty() {
+                            return Some(keep(it, "it holds only things this install did not create, so it is kept"));
+                        }
+                        return Some(Eval { action: Action::Parts(sp.parts), item: it });
+                    }
+                    Some(_) => {}
+                    None => {
+                        it.user_data = true;
+                        it.reason = format!("{}; the record cannot show what else the folder holds, so it is not selected", it.reason);
+                    }
+                }
+                if later_user_data(p, r.finished) {
+                    it.user_data = true;
+                    it.reason = format!("{}; it holds files that appeared after the install, so it is not selected", it.reason);
+                }
             }
             Some(Eval { action: Action::Remove(ItemSpec { kind: t.kind, target: t.target.clone(), value: None }), item: it })
         }
@@ -613,12 +853,26 @@ fn eval_one(r: &TrackedRecord, t: &TItem, others: &[Other]) -> Option<Eval> {
             if !key_exists(h, &sub) {
                 return None;
             }
-            let it = base(rec(if t.change == Change::Created { "registry key created by the installer" } else { "registry key removed by the installer" }), 0);
+            let mut it = base(rec(if t.change == Change::Created { "registry key created by the installer" } else { "registry key removed by the installer" }), 0);
             if let Err(e) = blocked {
                 return Some(keep(it, &format!("protected: {}", e)));
             }
             if t.change != Change::Created {
                 return Some(keep(it, "it existed before the install, so it is kept"));
+            }
+            match t.members.as_ref().and_then(|m| split_key_tree(&t.target, m)) {
+                Some(sp) if sp.foreign > 0 => {
+                    it.reason = format!("{}; it also holds things this install did not create, so only the recorded parts are removed and the key stays", it.reason);
+                    if sp.parts.is_empty() {
+                        return Some(keep(it, "it holds only things this install did not create, so it is kept"));
+                    }
+                    return Some(Eval { action: Action::Parts(sp.parts), item: it });
+                }
+                Some(_) => {}
+                None => {
+                    it.user_data = true;
+                    it.reason = format!("{}; the record cannot show what else the key holds, so it is not selected", it.reason);
+                }
             }
             Some(Eval { action: Action::Remove(ItemSpec { kind: Kind::RegKey, target: t.target.clone(), value: None }), item: it })
         }
@@ -733,6 +987,17 @@ pub fn apply(session: &mut Session, r: &TrackedRecord, ids: &[u32], others: &[Ot
                     }
                 }
                 specs.push(spec.clone());
+            }
+            Action::Parts(parts) => {
+                for spec in parts {
+                    if matches!(spec.kind, Kind::Dir | Kind::File | Kind::Shortcut) {
+                        if let Err(e) = verify_target_by_handle(&spec.target) {
+                            out.push(ItemResult { target: spec.target.clone(), ok: false, status: "failed".into(), note: e, size: 0 });
+                            continue;
+                        }
+                    }
+                    specs.push(spec.clone());
+                }
             }
             Action::Restore { key, name, old, new } => restores.push((key.clone(), name.clone(), old.clone(), new.clone())),
         }

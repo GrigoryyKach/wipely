@@ -616,16 +616,16 @@ pub fn build_items(inp: &Inputs) -> (Vec<TItem>, Vec<String>, Vec<String>, u64) 
             let (conf, why) = at.file(&f.path, true);
             let size = crate::programs::dir_size(Path::new(&f.path), 50_000);
             covered_dirs.push(p);
-            next(&mut items, TItem { id: 0, kind: Kind::Dir, change: Change::Created, target: f.path.clone(), value: None, size, mtime: mtime_of(&f.path), conf, confirmed: false, why, old: None, new: None });
+            next(&mut items, TItem { id: 0, kind: Kind::Dir, change: Change::Created, target: f.path.clone(), value: None, size, mtime: mtime_of(&f.path), conf, confirmed: false, why, old: None, new: None, members: Some(dir_members(Path::new(&f.path))) });
         } else if f.created {
             files_total += 1;
             let (conf, why) = at.file(&f.path, false);
             let kind = if p.ends_with(".lnk") && ctx.start_roots.iter().any(|r| inside(&p, r)) { Kind::Shortcut } else { Kind::File };
-            next(&mut items, TItem { id: 0, kind, change: Change::Created, target: f.path.clone(), value: None, size: md.len(), mtime: mtime_of(&f.path), conf, confirmed: false, why, old: None, new: None });
+            next(&mut items, TItem { id: 0, kind, change: Change::Created, target: f.path.clone(), value: None, size: md.len(), mtime: mtime_of(&f.path), conf, confirmed: false, why, old: None, new: None, members: None });
         } else if modified_listed < MAX_LISTED_ONLY {
             modified_listed += 1;
             let (conf, why) = at.file(&f.path, false);
-            next(&mut items, TItem { id: 0, kind: Kind::File, change: Change::Modified, target: f.path.clone(), value: None, size: md.len(), mtime: mtime_of(&f.path), conf, confirmed: false, why: format!("existed before; {}", why), old: None, new: None });
+            next(&mut items, TItem { id: 0, kind: Kind::File, change: Change::Modified, target: f.path.clone(), value: None, size: md.len(), mtime: mtime_of(&f.path), conf, confirmed: false, why: format!("existed before; {}", why), old: None, new: None, members: None });
         }
     }
     // 4. Registry.
@@ -650,13 +650,14 @@ pub fn build_items(inp: &Inputs) -> (Vec<TItem>, Vec<String>, Vec<String>, u64) 
                 }
                 let (conf, why) = at.reg(k, &tx, true);
                 let why = if kind == Kind::Service { format!("service; {}", why) } else { why };
-                next(&mut items, TItem { id: 0, kind, change: Change::Created, target, value: None, size: 0, mtime: 0, conf, confirmed: false, why, old: None, new: None });
+                let members = if kind == Kind::RegKey { Some(key_members(k)) } else { None };
+                next(&mut items, TItem { id: 0, kind, change: Change::Created, target, value: None, size: 0, mtime: 0, conf, confirmed: false, why, old: None, new: None, members });
             }
             RegChange::ValueCreated { key, name, new } => {
                 let Some(d) = new.data.as_ref() else { continue };
                 let (conf, why) = at.reg(key, &reg_text(new), false);
                 let why = if low(key).ends_with("firewallrules") { format!("firewall rule; {}", why) } else { why };
-                next(&mut items, TItem { id: 0, kind: Kind::RegValue, change: Change::Created, target: key.clone(), value: Some(name.clone()), size: 0, mtime: 0, conf, confirmed: false, why, old: None, new: Some(RegData { ty: new.ty, hex: hex_encode(d) }) });
+                next(&mut items, TItem { id: 0, kind: Kind::RegValue, change: Change::Created, target: key.clone(), value: Some(name.clone()), size: 0, mtime: 0, conf, confirmed: false, why, old: None, new: Some(RegData { ty: new.ty, hex: hex_encode(d) }), members: None });
             }
             RegChange::ValueModified { key, name, old, new } => {
                 let (Some(od), Some(nd)) = (old.data.as_ref(), new.data.as_ref()) else {
@@ -664,19 +665,19 @@ pub fn build_items(inp: &Inputs) -> (Vec<TItem>, Vec<String>, Vec<String>, u64) 
                     continue;
                 };
                 let (conf, why) = at.reg(key, &reg_text(new), false);
-                next(&mut items, TItem { id: 0, kind: Kind::RegValue, change: Change::Modified, target: key.clone(), value: Some(name.clone()), size: 0, mtime: 0, conf, confirmed: false, why, old: Some(RegData { ty: old.ty, hex: hex_encode(od) }), new: Some(RegData { ty: new.ty, hex: hex_encode(nd) }) });
+                next(&mut items, TItem { id: 0, kind: Kind::RegValue, change: Change::Modified, target: key.clone(), value: Some(name.clone()), size: 0, mtime: 0, conf, confirmed: false, why, old: Some(RegData { ty: old.ty, hex: hex_encode(od) }), new: Some(RegData { ty: new.ty, hex: hex_encode(nd) }), members: None });
             }
             RegChange::ValueDeleted { key, name, old } => {
                 let Some(od) = old.data.as_ref() else { continue };
                 if listed < MAX_LISTED_ONLY {
                     listed += 1;
-                    next(&mut items, TItem { id: 0, kind: Kind::RegValue, change: Change::Deleted, target: key.clone(), value: Some(name.clone()), size: 0, mtime: 0, conf: Confidence::Low, confirmed: false, why: "removed by the installer; listed only".into(), old: Some(RegData { ty: old.ty, hex: hex_encode(od) }), new: None });
+                    next(&mut items, TItem { id: 0, kind: Kind::RegValue, change: Change::Deleted, target: key.clone(), value: Some(name.clone()), size: 0, mtime: 0, conf: Confidence::Low, confirmed: false, why: "removed by the installer; listed only".into(), old: Some(RegData { ty: old.ty, hex: hex_encode(od) }), new: None, members: None });
                 }
             }
             RegChange::KeyDeleted(k) => {
                 if listed < MAX_LISTED_ONLY {
                     listed += 1;
-                    next(&mut items, TItem { id: 0, kind: Kind::RegKey, change: Change::Deleted, target: k.clone(), value: None, size: 0, mtime: 0, conf: Confidence::Low, confirmed: false, why: "removed by the installer; listed only".into(), old: None, new: None });
+                    next(&mut items, TItem { id: 0, kind: Kind::RegKey, change: Change::Deleted, target: k.clone(), value: None, size: 0, mtime: 0, conf: Confidence::Low, confirmed: false, why: "removed by the installer; listed only".into(), old: None, new: None, members: None });
                 }
             }
         }
@@ -691,7 +692,7 @@ pub fn build_items(inp: &Inputs) -> (Vec<TItem>, Vec<String>, Vec<String>, u64) 
         }
         let tx = inp.tasks_dir.and_then(|d| std::fs::read_to_string(d.join(t.trim_start_matches('\\'))).ok()).unwrap_or_default();
         let (conf, why) = if at.mentions(&tx) { (Confidence::High, "runs a program in a folder the installer registered".to_string()) } else { (Confidence::Medium, "a scheduled task created during the install".to_string()) };
-        next(&mut items, TItem { id: 0, kind: Kind::Task, change: Change::Created, target: t.clone(), value: None, size: 0, mtime: 0, conf, confirmed: false, why, old: None, new: None });
+        next(&mut items, TItem { id: 0, kind: Kind::Task, change: Change::Created, target: t.clone(), value: None, size: 0, mtime: 0, conf, confirmed: false, why, old: None, new: None, members: None });
     }
     if files_total > 0 {
         notes.push(format!("{} files were created below the recorded folders and are covered by them.", files_total));

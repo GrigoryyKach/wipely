@@ -37,6 +37,31 @@ pub struct Procs {
     pub seen: bool,
 }
 
+/// Does `name` belong to Windows Installer (the client the installer starts, or its service process)?
+fn is_msiexec(name: &str) -> bool {
+    name.eq_ignore_ascii_case("msiexec.exe")
+}
+
+fn cpu_time(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let z = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut c, mut x, mut k, mut u) = (z, z, z, z);
+        let ok = GetProcessTimes(h, &mut c, &mut x, &mut k, &mut u);
+        CloseHandle(h);
+        if ok == 0 {
+            return None;
+        }
+        let t = |f: FILETIME| ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64;
+        Some(t(k) + t(u))
+    }
+}
+
 struct Snap {
     pid: u32,
     ppid: u32,
@@ -87,6 +112,12 @@ pub struct Watcher {
     /// pid -> creation time of every process that belongs to the tree (kept after it exits, for its orphans).
     tree: HashMap<u32, u64>,
     pub seen: bool,
+    /// A Windows Installer client (`msiexec`) belonged to the tree at some point.
+    pub saw_msiexec: bool,
+    /// The Windows Installer service process (started by the system, not by the installer) did work during the session.
+    pub saw_msi_service: bool,
+    /// CPU time of those service processes at the previous poll.
+    svc_cpu: HashMap<u32, u64>,
 }
 
 fn now_filetime() -> u64 {
@@ -99,12 +130,18 @@ fn now_filetime() -> u64 {
 
 impl Watcher {
     pub fn new(parent: u32) -> Watcher {
-        Watcher { parent, since: now_filetime(), tree: HashMap::new(), seen: false }
+        Watcher { parent, since: now_filetime(), tree: HashMap::new(), seen: false, saw_msiexec: false, saw_msi_service: false, svc_cpu: HashMap::new() }
     }
 
     /// Is this process part of the followed tree and still running?
     pub fn is_alive(&self, pid: u32) -> bool {
         self.tree.get(&pid).is_some_and(|ct| snapshot().iter().any(|p| p.pid == pid) && (*ct == 0 || creation_time(pid) == *ct))
+    }
+
+    /// Names of the tree's processes that are alive right now (for diagnostics).
+    pub fn alive_names(&self) -> Vec<String> {
+        let all = snapshot();
+        all.iter().filter(|p| self.tree.contains_key(&p.pid)).map(|p| format!("{}({})", p.name, p.pid)).collect()
     }
 
     pub fn poll(&mut self) -> Procs {
@@ -122,6 +159,7 @@ impl Watcher {
                 if child_of_root || child_of_tree {
                     self.tree.insert(p.pid, ct);
                     self.seen = true;
+                    self.saw_msiexec |= is_msiexec(&p.name);
                     grew = true;
                 }
             }
@@ -134,6 +172,30 @@ impl Watcher {
                 if *ct == 0 || creation_time(p.pid) == *ct {
                     alive += 1;
                 }
+            }
+        }
+        // The Windows Installer service does the actual work of an MSI in its own `msiexec /V` process, a child of the
+        // service manager, so it is not in the installer's tree. While it is busy, the install is not over.
+        let services: Vec<u32> = all.iter().filter(|p| p.name.eq_ignore_ascii_case("services.exe")).map(|p| p.pid).collect();
+        for p in &all {
+            if !is_msiexec(&p.name) || self.tree.contains_key(&p.pid) || !services.contains(&p.ppid) {
+                continue;
+            }
+            let ct = creation_time(p.pid);
+            if ct != 0 && ct + 10_000_000 < self.since {
+                // Started before the session: the service process of an earlier install.
+                if !self.svc_cpu.contains_key(&p.pid) {
+                    self.svc_cpu.insert(p.pid, cpu_time(p.pid).unwrap_or(0));
+                    continue;
+                }
+            }
+            let now = cpu_time(p.pid).unwrap_or(0);
+            let before = self.svc_cpu.insert(p.pid, now);
+            // Busy: more than 10 ms of CPU since the last poll. An idle service process still ticks a little.
+            if before.is_some_and(|b| now > b + 100_000) {
+                alive += 1;
+                self.seen = true;
+                self.saw_msi_service = true;
             }
         }
         Procs { alive, seen: self.seen }

@@ -499,7 +499,7 @@ impl App {
                     });
                 });
                 if let Some(why) = &r.refused {
-                    theme::hint(ui, &s.cl_refused.replace("{why}", why), p);
+                    theme::hint(ui, &s.cl_refused.replace("{why}", &wipely::msg::tr(why, self.lang.code())), p);
                 }
                 if r.denied {
                     theme::hint(ui, s.cl_denied, p);
@@ -514,7 +514,7 @@ impl App {
                             ui.add(egui::Spinner::new().color(p.accent));
                         }
                         FilesState::Failed(e) => {
-                            theme::hint(ui, e, p);
+                            theme::hint(ui, &wipely::msg::tr(e, self.lang.code()), p);
                         }
                         FilesState::Ready(list, total) => {
                             theme::hint(ui, &s.cl_files_top.replace("{n}", &list.len().to_string()).replace("{total}", &total.to_string()), p);

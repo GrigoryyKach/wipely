@@ -9,6 +9,7 @@ pub mod flow;
 pub mod ipc;
 pub mod log;
 pub mod matching;
+pub mod msg;
 pub mod paths;
 pub mod procwatch;
 pub mod programs;

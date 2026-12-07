@@ -555,6 +555,7 @@ impl App {
     }
 
     fn on_committed(&mut self, ctx: &egui::Context, res: Result<Committed, String>) {
+        let lang_code = self.lang.code();
         let Some(b) = &mut self.batch else { return };
         match res {
             Ok(c) => {
@@ -566,7 +567,7 @@ impl App {
                             b.moved += 1;
                         }
                     } else {
-                        b.failed.push(format!("{}: {}", r.target, r.note));
+                        b.failed.push(format!("{}: {}", r.target, wipely::msg::tr(&r.note, lang_code)));
                     }
                 }
                 if c.reboot_needed {
@@ -603,7 +604,7 @@ impl App {
                 if !exists.is_empty() {
                     self.q_msg = Some(self.s().exists_ask.replace("{path}", &exists[0].target));
                 } else if let Some(bad) = rs.iter().find(|r| !r.ok) {
-                    self.q_msg = Some(format!("{}: {}", bad.target, bad.note));
+                    self.q_msg = Some(format!("{}: {}", bad.target, wipely::msg::tr(&bad.note, self.lang.code())));
                 } else {
                     self.q_msg = None;
                 }
@@ -1552,6 +1553,7 @@ impl App {
 
     fn review_page(&mut self, ui: &mut Ui, p: &Pal, ctx: &egui::Context) {
         let s = self.s();
+        let lang_code = self.lang.code();
         let Flow::Review(mut rv) = std::mem::replace(&mut self.flow, Flow::None) else { return };
         let mode = rv.mode;
         let batch_info = self.batch.as_ref().map(|b| (b.idx + 1, b.queue.len())).unwrap_or((1, 1));
@@ -1570,10 +1572,10 @@ impl App {
         });
         for n in &rv.prepared.scan.notes {
             ui.add_space(4.0);
-            theme::hint(ui, n, p);
+            theme::hint(ui, &wipely::msg::tr(n, lang_code), p);
         }
         if !rv.prepared.uninstall_note.is_empty() {
-            theme::hint(ui, &rv.prepared.uninstall_note, p);
+            theme::hint(ui, &wipely::msg::tr(&rv.prepared.uninstall_note, lang_code), p);
         }
         ui.add_space(10.0);
         // Selection shortcuts
@@ -1689,12 +1691,12 @@ impl App {
                         let tr = Rect::from_min_max(pos2(rect.left() + 38.0, rect.top()), pos2(x, rect.bottom()));
                         let painter = ui.painter().with_clip_rect(tr);
                         let head = match (&it.value, it.kind) {
-                            (Some(v), _) => format!("{}  [{}]", it.target, v),
+                            (Some(v), _) => if v.is_empty() { format!("{}  {}", it.target, s.t_default_value) } else { format!("{}  [{}]", it.target, v) },
                             _ => it.target.clone(),
                         };
                         let g1 = painter.layout_no_wrap(head, theme::mono(12.5), if enabled { p.text } else { p.muted });
                         painter.galley(pos2(tr.left(), tr.top() + 5.0), g1, p.text);
-                        let reason = if it.kind == Kind::Driver { s.driver_note.to_string() } else { it.reason.clone() };
+                        let reason = if it.kind == Kind::Driver { s.driver_note.to_string() } else { wipely::msg::tr(&it.reason, lang_code) };
                         let g2 = painter.layout_no_wrap(reason, theme::reg(12.0), p.muted);
                         painter.galley(pos2(tr.left(), tr.top() + 23.0), g2, p.muted);
                         let target = it.target.clone();

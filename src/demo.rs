@@ -243,7 +243,7 @@ pub fn big_found() -> wipely::bigfiles::Found {
 pub fn tracked_records() -> Vec<wipely::tracking::TrackedSummary> {
     vec![
         wipely::tracking::TrackedSummary { id: "t1-demo".into(), name: "Quartz Studio".into(), installer: "quartz-studio-setup.exe".into(), finished: 1_796_000_000, method: "usn".into(), files: 214, registry: 38, other: 2, link_keys: vec![], install_dir: Some("C:\\Program Files\\Nordlight\\Quartz Studio".into()), size: 412 << 20 },
-        wipely::tracking::TrackedSummary { id: "t2-demo".into(), name: "Flint Notes (portable)".into(), installer: "flint-notes.msi".into(), finished: 1_795_000_000, method: "snapshot".into(), files: 41, registry: 6, other: 0, link_keys: vec![], install_dir: Some("D:\\Tools\\Flint Notes".into()), size: 58 << 20 },
+        wipely::tracking::TrackedSummary { id: "t2-demo".into(), name: "Flint Notes (portable)".into(), installer: String::new(), finished: 1_795_000_000, method: "snapshot".into(), files: 41, registry: 6, other: 0, link_keys: vec![], install_dir: Some("D:\\Tools\\Flint Notes".into()), size: 58 << 20 },
     ]
 }
 

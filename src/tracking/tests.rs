@@ -10,7 +10,7 @@ fn tdir(tag: &str) -> PathBuf {
 }
 
 fn item(id: u32, kind: Kind, target: &str) -> TItem {
-    TItem { id, kind, change: Change::Created, target: target.into(), value: None, size: 0, mtime: 0, conf: Confidence::High, confirmed: false, why: "t".into(), old: None, new: None }
+    TItem { id, kind, change: Change::Created, target: target.into(), value: None, size: 0, mtime: 0, conf: Confidence::High, confirmed: false, why: "t".into(), old: None, new: None, members: None }
 }
 
 fn record(items: Vec<TItem>) -> TrackedRecord {
@@ -409,4 +409,101 @@ fn the_folder_gets_admin_only_permissions_and_a_foreign_folder_is_refused() {
     std::fs::write(foreign.join("t1-abcd.json"), serde_json::to_string(&record(vec![])).unwrap()).unwrap();
     assert!(st.load("t1-abcd").is_err(), "a record in a folder with the wrong permissions is never read");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn with_members(mut t: TItem, m: Members) -> TItem {
+    t.members = Some(m);
+    t
+}
+
+#[test]
+fn a_shared_vendor_folder_keeps_what_another_program_added_later() {
+    let dir = tdir("vendor");
+    let vendor = dir.join("Vendor");
+    std::fs::create_dir_all(vendor.join("AppA\\data")).unwrap();
+    std::fs::write(vendor.join("AppA\\app.exe"), "a").unwrap();
+    std::fs::write(vendor.join("AppA\\data\\a.dat"), "a").unwrap();
+    std::fs::write(vendor.join("common.dll"), "c").unwrap();
+    let t = with_members(item(1, Kind::Dir, &vendor.to_string_lossy()), dir_members(&vendor));
+    let r = record(vec![t]);
+    // Nothing else there: the whole folder goes, as before, and it is a normal pre-selected item.
+    let ev = evaluate(&r, &others());
+    assert!(matches!(ev[0].action, Action::Remove(_)) && !ev[0].item.user_data);
+    // Another program of the vendor installs later, and puts a file into a recorded sub folder too.
+    std::fs::create_dir_all(vendor.join("AppB")).unwrap();
+    std::fs::write(vendor.join("AppB\\b.exe"), "b").unwrap();
+    std::fs::write(vendor.join("AppA\\data\\b-plugin.dat"), "b").unwrap();
+    let ev = evaluate(&r, &others());
+    let Action::Parts(parts) = &ev[0].action else { panic!("expected parts, got {:?}", ev[0].action) };
+    let root = vendor.to_string_lossy().to_string();
+    let names: Vec<String> = parts.iter().map(|p| p.target.replace(&root, "")).collect();
+    assert!(names.contains(&"\\common.dll".to_string()) && names.contains(&"\\AppA\\app.exe".to_string()) && names.contains(&"\\AppA\\data\\a.dat".to_string()), "{:?}", names);
+    assert!(!names.iter().any(|n| n.contains("AppB") || n.contains("b-plugin")), "{:?}", names);
+    assert!(!names.contains(&"\\AppA".to_string()) && !names.contains(&"\\AppA\\data".to_string()), "folders that hold foreign files are entered, not removed");
+    assert!(ev[0].item.reason.contains("only the recorded parts") && ev[0].item.preselected(crate::scan::Mode::Safe));
+    let mut s = Session::create("Bluefin").unwrap();
+    let res = apply(&mut s, &r, &[1], &others(), false);
+    assert!(res.iter().all(|x| x.ok), "{:?}", res);
+    assert!(vendor.exists() && vendor.join("AppB\\b.exe").exists() && vendor.join("AppA\\data\\b-plugin.dat").exists(), "the neighbour survives");
+    assert!(!vendor.join("common.dll").exists() && !vendor.join("AppA\\app.exe").exists() && !vendor.join("AppA\\data\\a.dat").exists());
+    // Only the neighbour is left: the folder is listed and kept.
+    let ev = evaluate(&r, &others());
+    assert!(matches!(&ev[0].action, Action::Keep(w) if w.contains("did not create")), "{:?}", ev[0].action);
+    // A record without a list, or with a cut-short list, cannot prove anything: not pre-selected.
+    for m in [None, Some(Members { truncated: true, ..Default::default() })] {
+        let mut t = item(1, Kind::Dir, &vendor.to_string_lossy());
+        t.members = m;
+        let ev = evaluate(&record(vec![t]), &others());
+        assert!(!ev[0].item.preselected(crate::scan::Mode::Advanced) && ev[0].item.reason.contains("cannot show"));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_shared_vendor_key_keeps_what_another_program_added_later() {
+    let dir = tdir("vkey");
+    let (h, root) = priv_key();
+    let vendor = Key::create(h, &root).unwrap();
+    Key::create(h, &format!("{}\\AppA", root)).unwrap().set("Path", &Value::sz("a"));
+    Key::create(h, &format!("{}\\AppA\\Sub", root)).unwrap().set("x", &Value::dword(1));
+    vendor.set("Version", &Value::sz("1"));
+    let kname = join_key(h, &root);
+    let r = record(vec![with_members(item(1, Kind::RegKey, &kname), key_members(&kname))]);
+    assert!(matches!(evaluate(&r, &others())[0].action, Action::Remove(_)));
+    // The neighbour adds its own sub key and a value, and a key inside the recorded one.
+    Key::create(h, &format!("{}\\AppB", root)).unwrap().set("Path", &Value::sz("b"));
+    vendor.set("Telemetry", &Value::sz("on"));
+    Key::create(h, &format!("{}\\AppA\\Sub\\Mine", root)).unwrap().set("y", &Value::dword(2));
+    let ev = evaluate(&r, &others());
+    let Action::Parts(parts) = &ev[0].action else { panic!("expected parts, got {:?}", ev[0].action) };
+    assert!(parts.iter().any(|p| p.kind == Kind::RegValue && p.value.as_deref() == Some("Version")));
+    assert!(parts.iter().any(|p| p.kind == Kind::RegValue && p.value.as_deref() == Some("Path") && p.target.ends_with("AppA")));
+    assert!(!parts.iter().any(|p| p.target.contains("AppB") || p.value.as_deref() == Some("Telemetry") || p.target.ends_with("Mine")), "{:?}", parts);
+    assert!(!parts.iter().any(|p| p.kind == Kind::RegKey && (p.target.ends_with("AppA") || p.target.ends_with("Sub"))), "keys that hold foreign data are entered");
+    let mut s = Session::create("Bluefin").unwrap();
+    let res = apply(&mut s, &r, &[1], &others(), false);
+    assert!(res.iter().all(|x| x.ok), "{:?}", res);
+    assert!(key_exists(h, &root) && key_exists(h, &format!("{}\\AppB", root)) && key_exists(h, &format!("{}\\AppA\\Sub\\Mine", root)));
+    assert_eq!(vendor.get_string("Telemetry").unwrap(), "on", "the neighbour's value stays");
+    assert!(vendor.get("Version").is_none() && Key::open(h, &format!("{}\\AppA", root)).unwrap().get("Path").is_none());
+    delete_tree(h, &root);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn members_are_validated_strictly() {
+    let mut f = item(1, Kind::File, "C:\\Program Files\\Bluefin\\a.exe");
+    f.members = Some(Members::default());
+    assert!(validate_item(&f).is_err(), "a file has no members");
+    let mut d = item(1, Kind::Dir, "C:\\Program Files\\Bluefin");
+    d.members = Some(Members { list: vec!["..\\Windows".into()], ..Default::default() });
+    assert!(validate_item(&d).is_err());
+    d.members = Some(Members { vals: vec![("".into(), "v".into())], ..Default::default() });
+    assert!(validate_item(&d).is_err(), "a folder has no registry values");
+    d.members = Some(Members { list: vec!["a\\b.txt".into()], ..Default::default() });
+    assert!(validate_item(&d).is_ok());
+    let mut big = Members::default();
+    big.list = vec!["x".into(); MAX_MEMBERS + 1];
+    d.members = Some(big);
+    assert!(validate_item(&d).is_err());
 }
