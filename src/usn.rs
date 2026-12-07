@@ -18,6 +18,7 @@ pub const ATTR_DIRECTORY: u32 = 0x10;
 const FSCTL_QUERY_USN_JOURNAL: u32 = 0x0009_00f4;
 const FSCTL_READ_USN_JOURNAL: u32 = 0x0009_00bb;
 const ERROR_JOURNAL_NOT_ACTIVE: i32 = 1179;
+const ERROR_JOURNAL_DELETE_IN_PROGRESS: i32 = 1178;
 const ERROR_JOURNAL_ENTRY_DELETED: i32 = 1181;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -178,7 +179,7 @@ impl Volume {
                 Ok(Volume { letter, file, journal_id, next, start: next })
             }
             Ok(_) => Err(OpenError::Other("short answer from the journal".into())),
-            Err(ERROR_JOURNAL_NOT_ACTIVE) => Err(OpenError::NotActive),
+            Err(ERROR_JOURNAL_NOT_ACTIVE) | Err(ERROR_JOURNAL_DELETE_IN_PROGRESS) => Err(OpenError::NotActive),
             Err(e) => Err(OpenError::Other(format!("the journal cannot be queried (error {})", e))),
         }
     }

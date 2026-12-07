@@ -476,7 +476,7 @@ impl Attr<'_> {
         }
         if created_key {
             if let Some(rest) = ["hklm\\software\\wow6432node\\", "hklm\\software\\", "hkcu\\software\\"].iter().find_map(|p| k.strip_prefix(p)) {
-                if !rest.contains('\\') && !rest.starts_with("classes") && !rest.starts_with("microsoft") {
+                if rest.matches('\\').count() <= 1 && !rest.starts_with("classes") && !rest.starts_with("microsoft") {
                     return (Confidence::Medium, "a new key under Software".into());
                 }
             }

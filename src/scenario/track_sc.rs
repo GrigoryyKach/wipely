@@ -11,13 +11,6 @@ use crate::tracking::TrackedSummary;
 const OUT: &str = "C:\\testbed\\out";
 const BG_DIR: &str = "C:\\WipelyBg";
 
-/// Progress lines for the person watching a long scenario (the Sandbox results folder is shared with the host).
-fn dbg(msg: &str) {
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("C:\\results\\track-debug.txt") {
-        let _ = writeln!(f, "{} {}", crate::util::format_utc(crate::util::now_secs()), msg);
-    }
-}
 
 fn start(r: &mut Report, c: &Client, name: &str, installer: &str) -> Option<String> {
     match c.call(Request::TrackStart { name: name.into(), installer: installer.into() }) {
@@ -168,7 +161,6 @@ fn tracked_install(r: &mut Report, c: &Client, label: &str, exe: &str, args: &[&
             k.set("Existing", &Value::sz("x"));
         }
     }
-    dbg(&format!("{}: starting the session", label));
     let id = start(r, c, label, Path::new(exe).file_name().and_then(|n| n.to_str()).unwrap_or("setup.exe"))?;
     // Background activity of other programs while the installer runs.
     if with_bg {
@@ -182,16 +174,12 @@ fn tracked_install(r: &mut Report, c: &Client, label: &str, exe: &str, args: &[&
             k.set("FromBackground", &Value::sz("noise"));
         }
     }
-    dbg(&format!("{}: baseline taken, running the installer", label));
     // What the installer does to an existing value.
     set_hklm("SOFTWARE\\WipelyTestlab\\Shared", "Mode", "after");
     let (ok, max_alive) = run_tree(exe, args);
     r.check(&format!("{}: the installer ran and its process tree ended", label), ok, "");
     r.note(format!("{}: up to {} processes in the installer tree", label, max_alive));
-    dbg(&format!("{}: installer tree ended ({}), finishing", label, ok));
-    let d = finish(r, c, &id, label);
-    dbg(&format!("{}: result ready", label));
-    d
+    finish(r, c, &id, label)
 }
 
 fn background_checks(r: &mut Report, d: &Draft) {
@@ -348,14 +336,14 @@ pub fn sc_track_tamper() -> Report {
     r.check("the protection list stops every protected item of a record", Path::new("C:\\Windows\\System32\\kernel32.dll").exists() && key_exists(Hive::Hklm, "SYSTEM\\CurrentControlSet\\Control") && service_exists("RpcSs"), format!("{:?}", q.map(|x| matches!(x, Response::Quarantine { .. }))));
     // Wrong permissions: somebody else may write the record.
     let path = store.dir.join("tevil-1.json");
-    let grant = std::process::Command::new("icacls").arg(&path).args(["/grant", "*S-1-1-0:(W)"]).output();
-    r.check("test setup: write access granted to Everyone", grant.map(|o| o.status.success()).unwrap_or(false), "");
+    let grant = std::process::Command::new("icacls").arg(&path).args(["/grant", "Everyone:W"]).output();
+    r.check("test setup: write access granted to Everyone", grant.as_ref().map(|o| o.status.success()).unwrap_or(false), grant.map(|o| String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)).unwrap_or_default());
     r.check("a record that Everyone can write is refused", store.load("tevil-1").is_err() && matches!(c.call(Request::TrackedScan { record_id: "tevil-1".into(), others: vec![] }), Ok(Response::Err { .. })), "");
     let (list, bad) = store.list();
     r.check("it is reported as refused, not listed", list.iter().all(|x| x.id != "tevil-1") && !bad.is_empty(), format!("{:?}", bad));
     // Wrong owner.
     let _ = std::process::Command::new("icacls").arg(&path).args(["/reset"]).output();
-    let own = std::process::Command::new("icacls").arg(&path).args(["/setowner", "Guest"]).output();
+    let own = std::process::Command::new("icacls").arg(&path).args(["/setowner", &env("USERNAME")]).output();
     r.check("test setup: owner changed to a normal account", own.map(|o| o.status.success()).unwrap_or(false), "");
     r.check("a record owned by a normal account is refused", store.load("tevil-1").is_err(), "");
     let _ = std::process::Command::new("icacls").arg(&path).args(["/setowner", "Administrators"]).output();
