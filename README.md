@@ -54,10 +54,10 @@ How it stays safe:
 
 ## Safety
 
-Wipely prefers leaving a trace over deleting something that is not the program's. Four layers stand between a click and a loss:
+Wipely prefers leaving a trace over deleting something that is not the program's. Four layers stand between a click and a loss when you remove leftovers (the junk cleaner has its own rules, below, and deletes permanently):
 
 1. **Restore point.** Before an uninstall removal Wipely offers a Windows System Restore point (ticked by default). Windows allows one per 24 hours by default; if it skips one, or System Restore is off, Wipely says so and asks before it continues.
-2. **Quarantine.** Nothing from an uninstall goes straight to deletion. Files and folders move to `%ProgramData%\Wipely\Quarantine\<session>`, registry keys and values are exported to `.reg`, services and tasks are saved with their configuration, and every file has a SHA-256 and its security descriptor in the manifest. **Undo** puts a whole session or single items back and verifies each file against its hash. Sessions are removed after 30 days (configurable, or never).
+2. **Quarantine.** Leftovers that Wipely removes after an uninstall do not go straight to deletion (what the program's own uninstaller removes is outside Wipely's control, and the junk cleaner deletes permanently after a confirmation). Files and folders move to `%ProgramData%\Wipely\Quarantine\<session>`, registry keys and values are exported to `.reg`, services and tasks are saved with their configuration, and every file has a SHA-256 and its security descriptor in the manifest. **Undo** puts a whole session or single items back and verifies each file against its hash. Sessions are removed after 30 days (configurable, or never).
 3. **Protection list.** Windows folders, drivers, the Microsoft and system registry areas, Windows services, security software, other users' profiles, browser profiles, the user's Documents, Desktop and Pictures, and Wipely's own data cannot be selected. The list works on resolved paths (junctions, short 8.3 names, `\?\` prefixes, `..` and environment variables are resolved first) and it is checked again in the elevated helper, so a bug in the window cannot delete a protected item.
 4. **Dry run.** Runs the whole flow, shows exactly what would be removed and writes a report, but changes nothing and asks for no administrator rights.
 

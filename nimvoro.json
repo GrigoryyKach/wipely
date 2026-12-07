@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "wipely",
   "name": "Wipely",
-  "tagline": "Remove programs completely, with an undo",
-  "description": "Wipely is a deep uninstaller and junk cleaner. Pick a program, let its own uninstaller run, then review every trace it left behind: folders, shortcuts, registry keys, services, scheduled tasks and firewall rules. Nothing goes straight to deletion: leftovers move to a quarantine you can restore from, and a Windows restore point is offered before each removal. Install a program with tracking and Wipely records what its installer changed, so uninstalling it later removes exactly that. A junk cleaner clears temporary files and caches after an analysis that only reads. A protection list keeps Windows, drivers, security software and your documents out of reach, and a dry run shows what would happen without changing anything. Administrator rights are asked for only when a removal needs them, through a small helper that exits when the window closes. Everything stays on your PC.",
+  "tagline": "Remove programs completely, leftovers included",
+  "description": "Wipely is a deep uninstaller and junk cleaner. Pick a program, let its own uninstaller run, then review every trace it left behind: folders, shortcuts, registry keys, services, scheduled tasks and firewall rules. Leftovers are not deleted straight away: they move to a quarantine you can restore from until you empty it, and a Windows restore point is offered before each removal. Install a program with tracking and Wipely records what its installer changed, so uninstalling it later removes exactly that. A junk cleaner clears temporary files and caches after an analysis that only reads; it deletes permanently, after you confirm. A protection list keeps Windows, drivers, security software and your documents out of reach, and a dry run shows what would happen without changing anything. Administrator rights are asked for only when a removal needs them, through a small helper that exits when the window closes. Everything stays on your PC.",
   "features": [
     {
       "title": "Leftovers, reviewed by you",
@@ -11,7 +11,7 @@
     },
     {
       "title": "Quarantine and Undo",
-      "text": "Files and registry keys are moved or exported, not deleted. Undo restores a whole session or single items, and every file is checked against its saved SHA-256. A restore point is offered before each removal."
+      "text": "Leftover files and registry keys are moved or exported, not deleted. Undo restores a whole session or single items until you empty the quarantine, and every file is checked against its saved SHA-256. A restore point is offered before each removal."
     },
     {
       "title": "Install tracking",
@@ -19,7 +19,7 @@
     },
     {
       "title": "Junk cleaner",
-      "text": "Temporary files, caches, logs, crash dumps, the Recycle Bin and more, in Safe, Moderate and Advanced groups. Analysing only reads, and cookies, history and passwords are not reachable by any rule."
+      "text": "Temporary files, caches, logs, crash dumps, the Recycle Bin and more, in Safe, Moderate and Advanced groups. Analysing only reads; cleaning deletes permanently after you confirm, and cookies, history and passwords are not reachable by any rule."
     },
     {
       "title": "Large files",
@@ -56,8 +56,8 @@
   "settingsDir": "%APPDATA%\\Wipely",
   "i18n": {
     "ru": {
-      "tagline": "Полное удаление программ с возможностью отката",
-      "description": "Wipely — глубокий деинсталлятор и очистка мусора. Выберите программу, дайте её собственному деинсталлятору отработать и проверьте все следы, которые она оставила: папки, ярлыки, ключи реестра, службы, задачи планировщика и правила брандмауэра. Ничего не удаляется сразу: остатки уходят в карантин, откуда их можно вернуть, а перед каждым удалением предлагается точка восстановления Windows. Установите программу с отслеживанием, и Wipely запишет, что изменил установщик, чтобы потом удалить ровно это. Очистка мусора убирает временные файлы и кэши после анализа, который только читает. Список защиты не подпускает к Windows, драйверам, защитным программам и вашим документам, а пробный запуск показывает, что произойдёт, ничего не меняя. Права администратора запрашиваются только тогда, когда они нужны для удаления, через небольшой помощник, который закрывается вместе с окном. Всё остаётся на вашем ПК.",
+      "tagline": "Полное удаление программ вместе с остатками",
+      "description": "Wipely — глубокий деинсталлятор и очистка мусора. Выберите программу, дайте её собственному деинсталлятору отработать и проверьте все следы, которые она оставила: папки, ярлыки, ключи реестра, службы, задачи планировщика и правила брандмауэра. Остатки не удаляются сразу: они уходят в карантин, откуда их можно вернуть, пока вы его не очистили, а перед каждым удалением предлагается точка восстановления Windows. Установите программу с отслеживанием, и Wipely запишет, что изменил установщик, чтобы потом удалить ровно это. Очистка мусора убирает временные файлы и кэши после анализа, который только читает; она удаляет насовсем, после вашего подтверждения. Список защиты не подпускает к Windows, драйверам, защитным программам и вашим документам, а пробный запуск показывает, что произойдёт, ничего не меняя. Права администратора запрашиваются только тогда, когда они нужны для удаления, через небольшой помощник, который закрывается вместе с окном. Всё остаётся на вашем ПК.",
       "category": "Утилиты",
       "features": [
         {
@@ -66,7 +66,7 @@
         },
         {
           "title": "Карантин и откат",
-          "text": "Файлы и ключи реестра переносятся или экспортируются, а не удаляются. Откат возвращает сеанс целиком или отдельные пункты, а каждый файл сверяется с сохранённым SHA-256. Перед каждым удалением предлагается точка восстановления."
+          "text": "Файлы и ключи реестра, оставшиеся после программы, переносятся или экспортируются, а не удаляются. Откат возвращает сеанс целиком или отдельные пункты, пока вы не очистили карантин, а каждый файл сверяется с сохранённым SHA-256. Перед каждым удалением предлагается точка восстановления."
         },
         {
           "title": "Отслеживание установок",
@@ -74,7 +74,7 @@
         },
         {
           "title": "Очистка мусора",
-          "text": "Временные файлы, кэши, журналы, дампы сбоев, корзина и другое — в группах «Безопасно», «Умеренно» и «Расширенно». Анализ только читает, а куки, история и пароли недоступны ни одному правилу."
+          "text": "Временные файлы, кэши, журналы, дампы сбоев, корзина и другое — в группах «Безопасно», «Умеренно» и «Расширенно». Анализ только читает; очистка удаляет насовсем после подтверждения, а куки, история и пароли недоступны ни одному правилу."
         },
         {
           "title": "Крупные файлы",
@@ -91,8 +91,8 @@
       ]
     },
     "uk": {
-      "tagline": "Повне видалення програм із можливістю відкату",
-      "description": "Wipely — глибокий деінсталятор і очищення сміття. Виберіть програму, дайте її власному деінсталятору відпрацювати й перевірте всі сліди, які вона залишила: теки, ярлики, ключі реєстру, служби, завдання планувальника та правила брандмауера. Нічого не видаляється одразу: залишки йдуть у карантин, звідки їх можна повернути, а перед кожним видаленням пропонується точка відновлення Windows. Встановіть програму з відстеженням, і Wipely запише, що змінив інсталятор, щоб потім видалити саме це. Очищення сміття прибирає тимчасові файли та кеші після аналізу, який лише читає. Список захисту не підпускає до Windows, драйверів, захисних програм і ваших документів, а пробний запуск показує, що станеться, нічого не змінюючи. Права адміністратора запитуються лише тоді, коли вони потрібні для видалення, через невеликий помічник, який закривається разом із вікном. Усе залишається на вашому ПК.",
+      "tagline": "Повне видалення програм разом із залишками",
+      "description": "Wipely — глибокий деінсталятор і очищення сміття. Виберіть програму, дайте її власному деінсталятору відпрацювати й перевірте всі сліди, які вона залишила: теки, ярлики, ключі реєстру, служби, завдання планувальника та правила брандмауера. Залишки не видаляються одразу: вони йдуть у карантин, звідки їх можна повернути, поки ви його не очистили, а перед кожним видаленням пропонується точка відновлення Windows. Встановіть програму з відстеженням, і Wipely запише, що змінив інсталятор, щоб потім видалити саме це. Очищення сміття прибирає тимчасові файли та кеші після аналізу, який лише читає; воно видаляє назавжди, після вашого підтвердження. Список захисту не підпускає до Windows, драйверів, захисних програм і ваших документів, а пробний запуск показує, що станеться, нічого не змінюючи. Права адміністратора запитуються лише тоді, коли вони потрібні для видалення, через невеликий помічник, який закривається разом із вікном. Усе залишається на вашому ПК.",
       "category": "Утиліти",
       "features": [
         {
@@ -101,7 +101,7 @@
         },
         {
           "title": "Карантин і відкат",
-          "text": "Файли та ключі реєстру переносяться або експортуються, а не видаляються. Відкат повертає сеанс цілком або окремі пункти, а кожен файл звіряється зі збереженим SHA-256. Перед кожним видаленням пропонується точка відновлення."
+          "text": "Файли та ключі реєстру, що залишилися після програми, переносяться або експортуються, а не видаляються. Відкат повертає сеанс цілком або окремі пункти, поки ви не очистили карантин, а кожен файл звіряється зі збереженим SHA-256. Перед кожним видаленням пропонується точка відновлення."
         },
         {
           "title": "Відстеження встановлень",
@@ -109,7 +109,7 @@
         },
         {
           "title": "Очищення сміття",
-          "text": "Тимчасові файли, кеші, журнали, дампи збоїв, кошик та інше — у групах «Безпечно», «Помірно» й «Розширено». Аналіз лише читає, а куки, історія й паролі недоступні жодному правилу."
+          "text": "Тимчасові файли, кеші, журнали, дампи збоїв, кошик та інше — у групах «Безпечно», «Помірно» й «Розширено». Аналіз лише читає; очищення видаляє назавжди після підтвердження, а куки, історія й паролі недоступні жодному правилу."
         },
         {
           "title": "Великі файли",
