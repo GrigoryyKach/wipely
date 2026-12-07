@@ -15,6 +15,7 @@ pub mod procwatch;
 pub mod programs;
 pub mod protect;
 pub mod quarantine;
+pub mod safefs;
 pub mod regfile;
 pub mod registry;
 pub mod scan;

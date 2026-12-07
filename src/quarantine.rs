@@ -4,6 +4,7 @@
 
 use crate::protect;
 use crate::regfile;
+use crate::safefs;
 use crate::registry::*;
 use crate::scan::Kind;
 use crate::util::*;
@@ -217,20 +218,26 @@ impl Session {
         let base = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "item".into());
         let rel = format!("files\\{}\\{}", id, base);
         let payload = self.dir.join(&rel);
-        std::fs::create_dir_all(payload.parent().unwrap()).map_err(|e| e.to_string())?;
+        let dest_dir = payload.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
         item.payload = Some(rel);
-        match std::fs::rename(&src, &payload) {
+        // Where the original must really be, and where the session folder really is: both resolved now, before any
+        // object is opened. From the open on, only the handles are trusted.
+        let src_exp = safefs::expected_for(&src).ok_or("cannot resolve where it is")?;
+        safefs::check_protected(&src_exp).map_err(|e| e.text())?;
+        let dest_exp = safefs::resolve(&dest_dir).ok_or("cannot resolve the quarantine folder")?;
+        let name = payload.file_name().unwrap().to_os_string();
+        match safefs::move_into(&src, &src_exp, &dest_dir, &dest_exp, &name, false) {
             Ok(()) => {
                 crate::log::info(&format!("quarantined {} -> {}", original, payload.display()));
             }
+            Err(safefs::FsErr::Refused(m)) => return Err(m),
             Err(e) => {
-                let cross = e.raw_os_error() == Some(17);
                 if links > 0 {
-                    return Err(format!("it contains links and could not be moved in one piece ({})", e));
+                    return Err(format!("it contains links and could not be moved in one piece ({})", e.text()));
                 }
-                crate::log::info(&format!("rename of {} failed ({}), copying instead", original, e));
-                let _ = cross;
-                self.copy_and_remove(&src, &payload, &mut item)?;
+                crate::log::info(&format!("move of {} failed ({}), copying instead", original, e.text()));
+                self.copy_and_remove(&src, &src_exp, &payload, &mut item)?;
             }
         }
         let idx = self.push(item);
@@ -238,51 +245,57 @@ impl Session {
     }
 
     /// Copy, verify against the inventory, then delete the original; locked files are scheduled for the next restart.
-    fn copy_and_remove(&mut self, src: &Path, payload: &Path, item: &mut QItem) -> Result<(), String> {
+    /// Every read and every delete on the source side goes through a handle checked against `src_exp`.
+    fn copy_and_remove(&mut self, src: &Path, src_exp: &str, payload: &Path, item: &mut QItem) -> Result<(), String> {
         let is_file = src.is_file();
-        let mut copied: Vec<PathBuf> = Vec::new();
+        let mut copied: Vec<(PathBuf, String)> = Vec::new();
         let mut failed: Vec<String> = Vec::new();
         if is_file {
-            std::fs::copy(src, payload).map_err(|e| format!("copy failed: {}", e))?;
+            safefs::copy_checked(src, src_exp, payload).map_err(|e| format!("copy failed: {}", e.text()))?;
             if hash_file(payload).map_err(|e| e.to_string())? != item.files[0].sha256 {
                 let _ = std::fs::remove_file(payload);
                 return Err("the copy did not match the original".into());
             }
-            copied.push(src.to_path_buf());
+            copied.push((src.to_path_buf(), src_exp.to_string()));
         } else {
             std::fs::create_dir_all(payload).map_err(|e| e.to_string())?;
             for f in item.files.clone() {
                 let from = src.join(&f.rel);
+                let from_exp = safefs::join_expected(src_exp, &f.rel);
                 let to = payload.join(&f.rel);
                 if let Some(p) = to.parent() {
                     let _ = std::fs::create_dir_all(p);
                 }
-                match std::fs::copy(&from, &to) {
-                    Ok(_) => {
+                match safefs::copy_checked(&from, &from_exp, &to) {
+                    Ok(()) => {
                         if hash_file(&to).ok().as_deref() == Some(f.sha256.as_str()) {
-                            copied.push(from);
+                            copied.push((from, from_exp));
                         } else {
                             failed.push(f.rel.clone());
                             let _ = std::fs::remove_file(&to);
                         }
                     }
-                    Err(e) => failed.push(format!("{} ({})", f.rel, e)),
+                    Err(e) => failed.push(format!("{} ({})", f.rel, e.text())),
                 }
             }
             // empty directories survive a restore too
             copy_empty_dirs(src, payload);
         }
         let mut pending = false;
-        for f in &copied {
-            if std::fs::remove_file(f).is_err() {
-                let holders = locking_processes(f);
-                for h in holders {
-                    if !item.locked_by.contains(&h) {
-                        item.locked_by.push(h);
+        for (f, exp) in &copied {
+            match safefs::delete_checked(f, exp, false) {
+                Ok(()) => {}
+                Err(safefs::FsErr::Refused(m)) => failed.push(format!("{} ({})", f.display(), m)),
+                Err(_) => {
+                    let holders = locking_processes(f);
+                    for h in holders {
+                        if !item.locked_by.contains(&h) {
+                            item.locked_by.push(h);
+                        }
                     }
-                }
-                if schedule_delete_on_reboot(f) {
-                    pending = true;
+                    if schedule_delete_on_reboot(f) {
+                        pending = true;
+                    }
                 }
             }
         }
@@ -292,7 +305,9 @@ impl Session {
             collect_dirs(src, &mut dirs);
             dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
             for d in dirs {
-                if std::fs::remove_dir(&d).is_err() && pending {
+                let rel = d.strip_prefix(src).map(|r| r.to_string_lossy().to_string()).unwrap_or_default();
+                let exp = safefs::join_expected(src_exp, &rel);
+                if safefs::delete_checked(&d, &exp, true).is_err() && pending {
                     schedule_delete_on_reboot(&d);
                 }
             }
@@ -378,25 +393,46 @@ impl Session {
                     return Err(RestoreError::Other("the saved copy is missing".into()));
                 }
                 let target = PathBuf::from(&item.original);
+                let other = |e: String| RestoreError::Other(e);
+                let tname = target.file_name().ok_or_else(|| other("bad target".into()))?.to_os_string();
+                if is_reparse(&target) {
+                    return Err(other("a link is in the way at the original location".into()));
+                }
+                let mut replace = false;
                 if target.exists() {
                     if !overwrite {
                         return Err(RestoreError::Exists(item.original.clone()));
                     }
                     if target.is_dir() {
                         // Merge: existing files are replaced by the saved ones.
-                        merge_tree(&payload, &target)?;
+                        let texp = safefs::expected_for(&target).ok_or_else(|| other("cannot resolve the original location".into()))?;
+                        safefs::check_protected(&texp).map_err(|e| other(e.text()))?;
+                        merge_tree(&payload, &target, &texp)?;
                         let _ = std::fs::remove_dir_all(&payload);
                         return self.finish_restore(idx, &item, &target);
-                    } else {
-                        std::fs::remove_file(&target).map_err(|e| RestoreError::Other(e.to_string()))?;
                     }
+                    replace = true;
                 }
-                if let Some(p) = target.parent() {
-                    std::fs::create_dir_all(p).map_err(|e| RestoreError::Other(e.to_string()))?;
+                let parent = target.parent().ok_or_else(|| other("bad target".into()))?.to_path_buf();
+                std::fs::create_dir_all(&parent).map_err(|e| other(e.to_string()))?;
+                // The user-writable side: the parent is resolved now and checked against the protection list, then it
+                // is opened once and the payload is renamed into that handle.
+                let parent_exp = safefs::resolve(&parent).ok_or_else(|| other("cannot resolve the original location".into()))?;
+                let texp = safefs::join_expected(&parent_exp, &tname.to_string_lossy());
+                safefs::check_protected(&texp).map_err(|e| other(e.text()))?;
+                let pexp = safefs::expected_for(&payload).ok_or_else(|| other("cannot resolve the saved copy".into()))?;
+                let sess_exp = safefs::resolve(&self.dir).ok_or_else(|| other("cannot resolve the quarantine folder".into()))?;
+                if !protect::is_inside(&pexp, &sess_exp) {
+                    return Err(other("the saved copy is outside the session folder".into()));
                 }
-                if std::fs::rename(&payload, &target).is_err() {
-                    merge_tree(&payload, &target)?;
-                    let _ = if payload.is_dir() { std::fs::remove_dir_all(&payload) } else { std::fs::remove_file(&payload) };
+                match safefs::move_into(&payload, &pexp, &parent, &parent_exp, &tname, replace) {
+                    Ok(()) => {}
+                    Err(safefs::FsErr::Refused(m)) => return Err(other(m)),
+                    Err(e) => {
+                        crate::log::info(&format!("restore by move failed ({}), copying instead", e.text()));
+                        merge_tree(&payload, &target, &texp)?;
+                        let _ = if payload.is_dir() { std::fs::remove_dir_all(&payload) } else { std::fs::remove_file(&payload) };
+                    }
                 }
                 self.finish_restore(idx, &item, &target)
             }
@@ -421,7 +457,9 @@ impl Session {
             }
         }
         if let Some(s) = &item.sddl {
-            set_dacl(target, s);
+            if let Some(exp) = safefs::expected_for(target) {
+                let _ = safefs::set_dacl_checked(target, &exp, s);
+            }
         }
         self.set_status(idx, Status::Restored, "");
         Ok(())
@@ -454,19 +492,26 @@ fn collect_dirs(root: &Path, out: &mut Vec<PathBuf>) {
     out.push(root.to_path_buf());
 }
 
-fn merge_tree(from: &Path, to: &Path) -> Result<(), RestoreError> {
+/// Copies the saved tree over `to`. Every folder is checked by handle against `expected` before anything goes into it,
+/// and every file is created, checked and only then written (see `safefs::write_checked`).
+fn merge_tree(from: &Path, to: &Path, expected: &str) -> Result<(), RestoreError> {
     let map = |e: std::io::Error| RestoreError::Other(e.to_string());
+    let chk = |e: safefs::FsErr| RestoreError::Other(e.text());
     if from.is_file() {
         if let Some(p) = to.parent() {
             std::fs::create_dir_all(p).map_err(map)?;
         }
-        std::fs::copy(from, to).map_err(map)?;
-        return Ok(());
+        return safefs::write_checked(from, to, expected).map_err(chk);
+    }
+    if to.exists() && is_reparse(to) {
+        return Err(RestoreError::Other("a link is in the way".into()));
     }
     std::fs::create_dir_all(to).map_err(map)?;
+    safefs::check_dir(to, expected).map_err(chk)?;
     for e in std::fs::read_dir(from).map_err(map)? {
         let e = e.map_err(map)?;
-        merge_tree(&e.path(), &to.join(e.file_name()))?;
+        let name = e.file_name();
+        merge_tree(&e.path(), &to.join(&name), &safefs::join_expected(expected, &name.to_string_lossy()))?;
     }
     Ok(())
 }
@@ -587,22 +632,10 @@ pub(crate) fn get_sddl(p: &Path) -> Option<String> {
     }
 }
 
-fn set_dacl(p: &Path, sddl: &str) {
-    use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
-    use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, SetFileSecurityW};
-    unsafe {
-        let mut sd: *mut core::ffi::c_void = std::ptr::null_mut();
-        if ConvertStringSecurityDescriptorToSecurityDescriptorW(wide(sddl).as_ptr(), 1, &mut sd, std::ptr::null_mut()) != 0 && !sd.is_null() {
-            SetFileSecurityW(wide_path(p).as_ptr(), DACL_SECURITY_INFORMATION, sd);
-            LocalFree(sd as _);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
 
     fn temp_root(tag: &str) -> PathBuf {
         crate::paths::test_init();
@@ -712,5 +745,234 @@ mod tests {
         assert_eq!(id.len(), "20260101-000000-abcd".len());
         assert!(delete_session("..\\x").is_err());
         assert!(delete_session("").is_err());
+    }
+
+    // ---- handle-based move and restore (junction swaps, in use, old sessions) ----
+
+    fn mkjunction(link: &Path, target: &Path) {
+        let out = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+        assert!(out.status.success(), "mklink failed: {}", String::from_utf8_lossy(&out.stdout));
+    }
+
+    /// Swaps `parent` for a junction to `evil` (the real folder is renamed aside), once, at the first hook call.
+    fn swap_once(parent: PathBuf, evil: PathBuf, stage: &'static str) -> Box<dyn Fn(&str)> {
+        let done = std::cell::Cell::new(false);
+        Box::new(move |s| {
+            if s == stage && !done.get() {
+                done.set(true);
+                let aside = parent.with_file_name(format!("{}_aside", parent.file_name().unwrap().to_string_lossy()));
+                std::fs::rename(&parent, &aside).unwrap();
+                mkjunction(&parent, &evil);
+            }
+        })
+    }
+
+    fn victim_dir(root: &Path, name: &str) -> PathBuf {
+        let v = root.join(name);
+        std::fs::create_dir_all(v.join("prog")).unwrap();
+        std::fs::write(v.join("prog").join("precious.dat"), b"do not touch").unwrap();
+        v
+    }
+
+    #[test]
+    fn move_refuses_a_parent_swapped_for_a_junction() {
+        let root = temp_root("swapmove");
+        let parent = root.join("apps");
+        std::fs::create_dir_all(parent.join("prog")).unwrap();
+        std::fs::write(parent.join("prog").join("a.txt"), b"mine").unwrap();
+        let evil = victim_dir(&root, "evil");
+        let mut s = Session::create("Test").unwrap();
+        safefs::set_hook(Some(swap_once(parent.clone(), evil.clone(), "before_open")));
+        let r = s.quarantine_fs(Kind::Dir, &parent.join("prog").to_string_lossy());
+        safefs::set_hook(None);
+        assert!(r.is_err(), "the swap must be refused: {:?}", r);
+        assert!(evil.join("prog").join("precious.dat").exists(), "the folder behind the junction is untouched");
+        assert!(root.join("apps_aside").join("prog").join("a.txt").exists());
+        assert!(s.manifest.items.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn move_refuses_a_junction_already_in_the_path_to_a_protected_place() {
+        let root = temp_root("jprot");
+        let link = root.join("link");
+        mkjunction(&link, Path::new("C:\\Windows"));
+        let mut s = Session::create("Test").unwrap();
+        assert!(s.quarantine_fs(Kind::Dir, &link.join("System32").to_string_lossy()).is_err());
+        assert!(Path::new("C:\\Windows\\System32").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cross_volume_copy_path_refuses_a_swapped_parent_and_deletes_nothing_behind_it() {
+        let root = temp_root("swapcopy");
+        let parent = root.join("apps");
+        std::fs::create_dir_all(parent.join("prog")).unwrap();
+        std::fs::write(parent.join("prog").join("a.txt"), b"mine").unwrap();
+        let evil = victim_dir(&root, "evil");
+        std::fs::write(evil.join("prog").join("a.txt"), b"mine").unwrap(); // same name and content: only the handle check can tell
+        let src = parent.join("prog");
+        let (files, size, _) = inventory(&src).unwrap();
+        let mut s = Session::create("Test").unwrap();
+        let mut item = Session::blank(Kind::Dir, &src.to_string_lossy());
+        item.size = size;
+        item.files = files;
+        let exp = safefs::expected_for(&src).unwrap();
+        let payload = s.dir.join("files\\1\\prog");
+        std::fs::create_dir_all(payload.parent().unwrap()).unwrap();
+        safefs::set_hook(Some(swap_once(parent.clone(), evil.clone(), "before_open")));
+        s.copy_and_remove(&src, &exp, &payload, &mut item).unwrap();
+        safefs::set_hook(None);
+        assert_eq!(item.status, Status::Partial, "{}", item.note);
+        assert!(evil.join("prog").join("a.txt").exists(), "nothing behind the junction was read into the quarantine or deleted");
+        assert!(evil.join("prog").join("precious.dat").exists());
+        assert!(root.join("apps_aside").join("prog").join("a.txt").exists(), "the real original stayed in place");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cross_volume_copy_path_works_when_nothing_changes() {
+        let root = temp_root("copyok");
+        let src = root.join("Vendor");
+        std::fs::create_dir_all(src.join("empty")).unwrap();
+        std::fs::create_dir_all(src.join("d")).unwrap();
+        std::fs::write(src.join("d").join("x.bin"), vec![3u8; 70_000]).unwrap();
+        std::fs::write(src.join("y.txt"), b"y").unwrap();
+        let before = inventory(&src).unwrap().0;
+        let mut s = Session::create("Test").unwrap();
+        let mut item = Session::blank(Kind::Dir, &src.to_string_lossy());
+        item.files = before.clone();
+        let exp = safefs::expected_for(&src).unwrap();
+        let payload = s.dir.join("files\\1\\Vendor");
+        std::fs::create_dir_all(payload.parent().unwrap()).unwrap();
+        s.copy_and_remove(&src, &exp, &payload, &mut item).unwrap();
+        assert_eq!(item.status, Status::Quarantined, "{}", item.note);
+        assert!(!src.exists(), "the original is gone, empty folders included");
+        let mut a = before;
+        let mut b = inventory(&payload).unwrap().0;
+        a.sort_by(|x, y| x.rel.cmp(&y.rel));
+        b.sort_by(|x, y| x.rel.cmp(&y.rel));
+        assert_eq!(a, b);
+        assert!(payload.join("empty").is_dir());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_file_that_is_open_without_sharing_is_not_moved_or_deleted() {
+        let root = temp_root("inuse");
+        let f = root.join("busy.dll");
+        std::fs::write(&f, b"x").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&f).unwrap();
+        let dest = root.join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+        let fe = safefs::expected_for(&f).unwrap();
+        let de = safefs::resolve(&dest).unwrap();
+        let r = safefs::move_into(&f, &fe, &dest, &de, std::ffi::OsStr::new("busy.dll"), false);
+        assert!(matches!(r, Err(safefs::FsErr::Io(_))), "{:?}", r);
+        assert!(f.exists() && !dest.join("busy.dll").exists());
+        assert!(matches!(safefs::delete_checked(&f, &fe, false), Err(safefs::FsErr::Io(_))));
+        assert!(f.exists());
+        drop(held);
+        safefs::move_into(&f, &fe, &dest, &de, std::ffi::OsStr::new("busy.dll"), false).unwrap();
+        assert!(dest.join("busy.dll").exists() && !f.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn quarantined_one(root: &Path) -> (Session, usize, PathBuf) {
+        let target_parent = root.join("Apps");
+        let src = target_parent.join("Vendor");
+        std::fs::create_dir_all(src.join("inner")).unwrap();
+        std::fs::write(src.join("one.dat"), vec![7u8; 3000]).unwrap();
+        std::fs::write(src.join("inner").join("two.txt"), b"two").unwrap();
+        let mut s = Session::create("Test").unwrap();
+        let idx = s.quarantine_fs(Kind::Dir, &src.to_string_lossy()).unwrap();
+        (s, idx, src)
+    }
+
+    #[test]
+    fn restore_refuses_a_target_parent_swapped_for_a_junction() {
+        let root = temp_root("swaprestore");
+        let (mut s, idx, src) = quarantined_one(&root);
+        let parent = src.parent().unwrap().to_path_buf();
+        let evil = victim_dir(&root, "evil");
+        safefs::set_hook(Some(swap_once(parent.clone(), evil.clone(), "before_open")));
+        let r = s.restore_fs_or_reg(idx, false);
+        safefs::set_hook(None);
+        assert!(matches!(r, Err(RestoreError::Other(_))), "{:?}", r);
+        assert!(root.join("Apps_aside").exists(), "the swap really happened");
+        assert!(!evil.join("Vendor").exists(), "nothing was put behind the junction");
+        assert!(evil.join("prog").join("precious.dat").exists());
+        assert_eq!(s.manifest.items[idx].status, Status::Quarantined);
+        assert!(s.payload_path(&s.manifest.items[idx]).unwrap().exists(), "the saved copy is still there");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn restore_merge_refuses_a_swapped_folder_and_leaves_no_stray_file() {
+        let root = temp_root("swapmerge");
+        let (mut s, idx, src) = quarantined_one(&root);
+        // The original location exists again, with the same sub folder; restoring with overwrite merges.
+        std::fs::create_dir_all(src.join("inner")).unwrap();
+        let evil = root.join("evil");
+        std::fs::create_dir_all(&evil).unwrap();
+        safefs::set_hook(Some(swap_once(src.join("inner"), evil.clone(), "before_open")));
+        let r = s.restore_fs_or_reg(idx, true);
+        safefs::set_hook(None);
+        assert!(r.is_err(), "{:?}", r);
+        assert!(src.join("inner_aside").exists(), "the swap really happened");
+        assert_eq!(std::fs::read_dir(&evil).unwrap().count(), 0, "no file was created behind the junction");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn restore_with_a_link_in_the_way_is_refused() {
+        let root = temp_root("linkway");
+        let (mut s, idx, src) = quarantined_one(&root);
+        let evil = victim_dir(&root, "evil");
+        mkjunction(&src, &evil);
+        let r = s.restore_fs_or_reg(idx, true);
+        assert!(r.is_err());
+        assert!(evil.join("prog").join("precious.dat").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sessions_made_by_older_versions_still_restore() {
+        // A session folder as 0.1.x to 0.3.x wrote it: the payload moved with a plain rename, the manifest in the
+        // same version-1 layout, a DACL recorded for the folder. The fixture is built here, never read from the
+        // user's quarantine.
+        let root = temp_root("oldsession");
+        crate::paths::test_init();
+        let original = root.join("OldApp");
+        let sess_dir = crate::paths::quarantine_dir().join("20260101-000000-f1x7");
+        let _ = std::fs::remove_dir_all(&sess_dir);
+        std::fs::create_dir_all(sess_dir.join("files\\1\\OldApp\\sub")).unwrap();
+        std::fs::write(sess_dir.join("files\\1\\OldApp\\app.exe"), b"MZ-old").unwrap();
+        std::fs::write(sess_dir.join("files\\1\\OldApp\\sub\\data.bin"), b"data").unwrap();
+        let h = |b: &[u8]| {
+            let mut x = Sha256::new();
+            x.update(b);
+            x.finalize().iter().map(|b| format!("{:02x}", b)).collect::<String>()
+        };
+        let orig = original.to_string_lossy().replace('\\', "\\\\");
+        let json = format!(
+            r#"{{
+  "version": 1, "id": "20260101-000000-f1x7", "created": 1767225600, "program": "OldApp", "restore_point": "created", "reboot_needed": false,
+  "items": [ {{ "id": 1, "kind": "Dir", "original": "{orig}", "value": null, "payload": "files\\1\\OldApp", "size": 10, "sha256": "",
+    "attributes": 16, "sddl": "D:(A;OICI;FA;;;WD)",
+    "files": [ {{ "rel": "app.exe", "size": 6, "sha256": "{a}" }}, {{ "rel": "sub\\data.bin", "size": 4, "sha256": "{b}" }} ],
+    "status": "Quarantined", "note": "", "locked_by": [], "extra": null }} ] }}"#,
+            orig = orig,
+            a = h(b"MZ-old"),
+            b = h(b"data")
+        );
+        std::fs::write(sess_dir.join("manifest.json"), json).unwrap();
+        let mut s = Session::open(&sess_dir).unwrap();
+        s.restore_fs_or_reg(0, false).unwrap();
+        assert_eq!(std::fs::read(original.join("app.exe")).unwrap(), b"MZ-old");
+        assert_eq!(std::fs::read(original.join("sub").join("data.bin")).unwrap(), b"data");
+        assert_eq!(s.manifest.items[0].status, Status::Restored);
+        let _ = std::fs::remove_dir_all(&sess_dir);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

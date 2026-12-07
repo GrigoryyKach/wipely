@@ -797,7 +797,7 @@ pub(crate) fn final_path(f: &std::fs::File) -> Option<String> {
 }
 
 /// Marks the open handle for deletion (the file goes when the handle closes). Clears read-only through the handle.
-fn delete_by_handle(f: &std::fs::File, attrs: u32) -> std::io::Result<()> {
+pub(crate) fn delete_by_handle(f: &std::fs::File, attrs: u32) -> std::io::Result<()> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::*;
     let h = f.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
