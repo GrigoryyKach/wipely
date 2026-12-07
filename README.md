@@ -6,7 +6,7 @@ A deep uninstaller and junk cleaner for Windows. Pick a program, let its own uni
 
 The look is the NIMVORO suite base: a graphite ramp in light and dark, IBM Plex Sans and Plex Mono (bundled, SIL Open Font License), hairlines instead of shadows and one green accent.
 
-Version 1.0.0: the uninstaller, the junk cleaner, install tracking and a short first-run introduction (three steps, skippable, shown once). It is released through the NIMVORO launcher; the release zip holds `Wipely.exe` and `WipelyHelper.exe`.
+Version 1.0.1: the uninstaller, the junk cleaner, install tracking and a short first-run introduction (three steps, skippable, shown once). It is released through the NIMVORO launcher; the release zip holds `Wipely.exe` and `WipelyHelper.exe`.
 
 ![Programs](docs/screenshots/dark-en-list.png)
 ![Review of the leftovers](docs/screenshots/dark-en-review.png)
@@ -127,7 +127,7 @@ This builds the test installers on first use (`testbed\build-testbed.ps1`, tools
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The bundled IBM Plex fonts are under the SIL Open Font License.
+MIT, see [LICENSE](LICENSE). The bundled IBM Plex fonts are under the SIL Open Font License. The interface icons are [Lucide](https://lucide.dev) (ISC, `assets/fonts/LICENSE-lucide.txt`).
 
 ## Support
 

@@ -2,12 +2,13 @@ use crate::config::Config;
 use crate::demo;
 use crate::i18n::{self, Lang};
 use crate::icons;
+use crate::lucide;
 use crate::nimvoro::{self, UpdateState, Updater};
 use crate::strings::{self, S};
 use crate::support;
 use crate::theme::{self, Btn, Pal, ThemeMode};
 use crate::update_ui;
-use eframe::egui::{self, Align, Align2, Color32, FontId, Frame, Id, Layout, Margin, Order, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, pos2, vec2};
+use eframe::egui::{self, Align, Align2, Color32, FontId, Frame, Id, Layout, Margin, Order, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -907,42 +908,13 @@ fn switch_row(ui: &mut Ui, p: &Pal, title: &str, hint: &str, value: &mut bool) -
     changed
 }
 
-fn glyph_nav(kind: Page) -> fn(&egui::Painter, Pos2, Color32) {
-    fn uninstall(p: &egui::Painter, c: Pos2, col: Color32) {
-        let s = Stroke::new(1.6, col);
-        p.rect_stroke(Rect::from_center_size(c, vec2(14.0, 12.0)), 3.0, s, StrokeKind::Middle);
-        p.line_segment([c + vec2(-3.5, 0.0), c + vec2(3.5, 0.0)], s);
-    }
-    fn cleaner(p: &egui::Painter, c: Pos2, col: Color32) {
-        let s = Stroke::new(1.6, col);
-        p.line_segment([c + vec2(-6.0, 6.0), c + vec2(5.0, -5.0)], s);
-        p.circle_stroke(c + vec2(5.0, -5.0), 2.2, s);
-        p.line_segment([c + vec2(-7.0, 2.0), c + vec2(-2.0, 7.0)], s);
-    }
-    fn tracked(p: &egui::Painter, c: Pos2, col: Color32) {
-        let s = Stroke::new(1.6, col);
-        p.circle_stroke(c, 7.0, s);
-        p.circle_filled(c, 2.2, col);
-    }
-    fn quarantine(p: &egui::Painter, c: Pos2, col: Color32) {
-        let s = Stroke::new(1.6, col);
-        p.rect_stroke(Rect::from_center_size(c + vec2(0.0, 1.0), vec2(14.0, 10.0)), 2.0, s, StrokeKind::Middle);
-        p.line_segment([c + vec2(-7.0, -2.0), c + vec2(7.0, -2.0)], s);
-        p.line_segment([c + vec2(-3.0, -5.5), c + vec2(3.0, -5.5)], s);
-    }
-    fn settings(p: &egui::Painter, c: Pos2, col: Color32) {
-        let s = Stroke::new(1.6, col);
-        for (dy, dx) in [(-5.0, -2.0), (0.0, 3.0), (5.0, -3.0)] {
-            p.line_segment([c + vec2(-7.0, dy), c + vec2(7.0, dy)], s);
-            p.circle_filled(c + vec2(dx, dy), 2.4, col);
-        }
-    }
+fn nav_icon(kind: Page) -> lucide::Icon {
     match kind {
-        Page::Uninstaller => uninstall,
-        Page::Cleaner => cleaner,
-        Page::Tracked => tracked,
-        Page::Quarantine => quarantine,
-        Page::Settings => settings,
+        Page::Uninstaller => lucide::Icon::PackageX,
+        Page::Cleaner => lucide::Icon::BrushCleaning,
+        Page::Tracked => lucide::Icon::Radar,
+        Page::Quarantine => lucide::Icon::Archive,
+        Page::Settings => lucide::Icon::Settings,
     }
 }
 
@@ -957,7 +929,7 @@ fn nav_item(ui: &mut Ui, label: &str, page: Page, active: bool, p: &Pal) -> bool
         painter.rect_filled(rect, 8.0, theme::alpha(p.raised, (t * 160.0) as u8));
     }
     let col = if active { p.text } else { theme::mix(p.text2, p.text, t) };
-    glyph_nav(page)(painter, pos2(rect.left() + 22.0, rect.center().y), if active { p.accent } else { col });
+    lucide::paint(painter, nav_icon(page), pos2(rect.left() + 22.0, rect.center().y), 16.0, if active { p.accent } else { col });
     painter.text(pos2(rect.left() + 42.0, rect.center().y), Align2::LEFT_CENTER, label, theme::medium(13.5), col);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
@@ -1135,7 +1107,7 @@ impl App {
         ui.horizontal(|ui| {
             let cols = [(SortCol::Name, s.col_name), (SortCol::Publisher, s.col_publisher), (SortCol::Version, s.col_version), (SortCol::Date, s.col_date), (SortCol::Size, s.col_size), (SortCol::Source, s.col_source)];
             let cur = cols.iter().find(|(c, _)| *c == self.sort).map(|(_, l)| *l).unwrap_or("");
-            egui::ComboBox::from_id_salt("sort").width(130.0).selected_text(RichText::new(cur).font(theme::reg(13.0))).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("sort").width(130.0).selected_text(RichText::new(cur).font(theme::reg(13.0))).icon(theme::combo_icon).show_ui(ui, |ui| {
                 for (c, l) in cols {
                     if ui.selectable_label(self.sort == c, RichText::new(l).font(theme::reg(13.0))).clicked() {
                         self.sort = c;
@@ -2021,7 +1993,7 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let opts = [(7u32, s.ret_7), (30, s.ret_30), (90, s.ret_90), (0, s.ret_forever)];
                     let cur = opts.iter().find(|(d, _)| *d == self.cfg.retention_days).map(|(_, l)| *l).unwrap_or(s.ret_30);
-                    egui::ComboBox::from_id_salt("retention").width(150.0).selected_text(RichText::new(cur).font(theme::reg(13.5))).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("retention").width(150.0).selected_text(RichText::new(cur).font(theme::reg(13.5))).icon(theme::combo_icon).show_ui(ui, |ui| {
                         for (d, l) in opts {
                             if ui.selectable_label(self.cfg.retention_days == d, RichText::new(l).font(theme::reg(13.5))).clicked() {
                                 self.cfg.retention_days = d;
@@ -2033,14 +2005,17 @@ impl App {
             });
             ui.add_space(10.0);
             ui.horizontal(|ui| {
+                let opts = [(0u32, s.cl_rem_off), (2, s.cl_rem_2), (4, s.cl_rem_4), (8, s.cl_rem_8)];
+                let segs: Vec<theme::Seg> = opts.iter().map(|(_, l)| theme::Seg { label: l, icon: None }).collect();
+                // The text column stops before the switch, so a long hint wraps instead of running under it.
+                let text_w = (ui.available_width() - theme::segmented_width(ui, &segs, p) - 16.0).max(120.0);
                 ui.vertical(|ui| {
+                    ui.set_width(text_w);
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.label(RichText::new(s.s_cl_reminder).font(theme::reg(14.0)).color(p.text));
                     theme::hint(ui, s.s_cl_reminder_hint, p);
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let opts = [(0u32, s.cl_rem_off), (2, s.cl_rem_2), (4, s.cl_rem_4), (8, s.cl_rem_8)];
-                    let segs: Vec<theme::Seg> = opts.iter().map(|(_, l)| theme::Seg { label: l, icon: None }).collect();
                     let sel = opts.iter().position(|(w, _)| *w == self.cfg.cleaner_reminder_weeks).unwrap_or(0);
                     if let Some(i) = theme::segmented(ui, &segs, sel, p) {
                         self.cfg.cleaner_reminder_weeks = opts[i].0;

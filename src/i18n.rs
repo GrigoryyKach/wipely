@@ -183,6 +183,7 @@ pub fn language_row(ui: &mut Ui, lang: &mut Lang, p: &Pal) -> bool {
         egui::ComboBox::from_id_salt("nimvoro-language")
             .width(150.0)
             .selected_text(RichText::new(current.native_name()).font(theme::reg(13.5)))
+            .icon(theme::combo_icon)
             .show_ui(ui, |ui| {
                 for l in Lang::ALL {
                     if ui.selectable_label(l == *lang, RichText::new(l.native_name()).font(theme::reg(13.5))).clicked() && l != *lang {
@@ -203,6 +204,7 @@ pub fn theme_row(ui: &mut Ui, mode: &mut ThemeMode, lang: Lang, p: &Pal) -> bool
         egui::ComboBox::from_id_salt("nimvoro-theme")
             .width(150.0)
             .selected_text(RichText::new(theme_name(current, lang)).font(theme::reg(13.5)))
+            .icon(theme::combo_icon)
             .show_ui(ui, |ui| {
                 for m in ThemeMode::ALL {
                     if ui.selectable_label(m == *mode, RichText::new(theme_name(m, lang)).font(theme::reg(13.5))).clicked() && m != *mode {

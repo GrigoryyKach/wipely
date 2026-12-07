@@ -5,6 +5,7 @@ mod config;
 mod demo;
 mod i18n;
 mod icons;
+mod lucide;
 #[allow(dead_code)]
 mod nimvoro;
 mod selfupdate;

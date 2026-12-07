@@ -3,7 +3,8 @@
 //!
 //! Copied byte for byte into every Rust (egui) tool of the suite. The module knows nothing about the
 //! app: the app's accent comes through [`set_accent`], which each app calls once before [`install`].
-//! Fonts are `assets/fonts/{PlexSans-Regular,PlexSans-Medium,PlexMono-Regular}.ttf` (copied with the module).
+//! Fonts are `assets/fonts/{PlexSans-Regular,PlexSans-Medium,PlexMono-Regular,lucide}.ttf` (copied with the module);
+//! the icons are the Lucide set from `lucide.rs`.
 //!
 //! # Usage
 //!
@@ -30,9 +31,10 @@
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Frame, Id, Margin,
-    Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextStyle, Theme, Ui, Vec2, epaint::Shadow, pos2,
+    Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, TextStyle, Theme, Ui, Vec2, epaint::Shadow, pos2,
     vec2,
 };
+use crate::lucide::{self, Icon};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
 
@@ -259,6 +261,8 @@ fn install_fonts(ctx: &egui::Context) {
     add("plex-sans", include_bytes!("../assets/fonts/PlexSans-Regular.ttf"));
     add("plex-sans-medium", include_bytes!("../assets/fonts/PlexSans-Medium.ttf"));
     add("plex-mono", include_bytes!("../assets/fonts/PlexMono-Regular.ttf"));
+    // Lucide icons: a family of their own, so a glyph never falls back to (or from) the text fonts.
+    add("lucide", lucide::FONT);
 
     #[cfg(windows)]
     let dir = std::path::Path::new(r"C:\Windows\Fonts");
@@ -304,6 +308,7 @@ fn install_fonts(ctx: &egui::Context) {
     fonts.families.insert(FontFamily::Proportional, prop);
     fonts.families.insert(FontFamily::Name("medium".into()), med);
     fonts.families.insert(FontFamily::Monospace, mono);
+    fonts.families.insert(lucide::family(), vec!["lucide".to_string()]);
     ctx.set_fonts(fonts);
 }
 
@@ -759,19 +764,17 @@ pub fn mark(ui: &mut Ui, size: f32, glyph: fn(&Painter, Pos2, Color32), p: &Pal)
 }
 
 // ───────────────────────── icons ─────────────────────────
-// 16px box, 1.5px stroke, drawn around `c`. They take the colour of their text role.
+// Lucide glyphs (see `lucide.rs`) in a 16px box, centred on `c`. They take the colour of their text role.
 
-const STROKE: f32 = 1.5;
+const ICON_SIZE: f32 = 16.0;
 
 pub fn icon_list(painter: &Painter, c: Pos2, col: Color32) {
-    let s = Stroke::new(STROKE, col);
-    for dy in [-4.5, 0.0, 4.5] {
-        painter.line_segment([c + vec2(-6.0, dy), c + vec2(6.0, dy)], s);
-    }
+    lucide::paint(painter, Icon::List, c, ICON_SIZE, col);
 }
 
+/// The wheel's own mark (the program's logo, not an interface icon): a ring with three spokes.
 pub fn icon_wheel(painter: &Painter, c: Pos2, col: Color32) {
-    let s = Stroke::new(STROKE, col);
+    let s = Stroke::new(1.5, col);
     painter.circle_stroke(c, 6.8, s);
     painter.line_segment([c, c + vec2(0.0, -6.8)], s);
     painter.line_segment([c, c + vec2(5.9, 3.4)], s);
@@ -779,54 +782,27 @@ pub fn icon_wheel(painter: &Painter, c: Pos2, col: Color32) {
 }
 
 pub fn icon_fullscreen(painter: &Painter, c: Pos2, col: Color32, exit: bool) {
-    let s = Stroke::new(STROKE, col);
-    let (a, b) = (6.5, 3.0);
-    for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-        let corner = if exit { c + vec2(sx * b, sy * b) } else { c + vec2(sx * a, sy * a) };
-        let dir = if exit { 1.0 } else { -1.0 };
-        let len = a - b;
-        painter.line_segment([corner, corner + vec2(sx * dir * len, 0.0)], s);
-        painter.line_segment([corner, corner + vec2(0.0, sy * dir * len)], s);
-    }
+    lucide::paint(painter, if exit { Icon::Minimize } else { Icon::Maximize }, c, ICON_SIZE, col);
 }
 
 pub fn icon_spin(painter: &Painter, c: Pos2, col: Color32) {
-    let r = 6.5;
-    let (a0, a1) = (-1.0f32, 4.3f32);
-    let pts: Vec<Pos2> = (0..=20)
-        .map(|i| {
-            let a = a0 + (a1 - a0) * i as f32 / 20.0;
-            c + vec2(a.cos(), a.sin()) * r
-        })
-        .collect();
-    painter.add(Shape::line(pts, Stroke::new(STROKE, col)));
-    // Arrow head at the end of the arc, clockwise.
-    let end = c + vec2(a1.cos(), a1.sin()) * r;
-    let fwd = vec2(-a1.sin(), a1.cos());
-    let normal = vec2(a1.cos(), a1.sin());
-    painter.add(Shape::convex_polygon(
-        vec![end + normal * 3.6, end + fwd * 4.2, end - normal * 3.6],
-        col,
-        Stroke::NONE,
-    ));
+    lucide::paint(painter, Icon::RotateCw, c, ICON_SIZE, col);
 }
 
+/// Painter for `egui::ComboBox::icon(theme::combo_icon)`: a Lucide chevron-down centred in the arrow box,
+/// in the text colour of the widget state (replaces egui's filled triangle).
+pub fn combo_icon(ui: &Ui, rect: Rect, visuals: &egui::style::WidgetVisuals, _open: bool) {
+    icon_chevron(ui.painter(), rect.center(), visuals.fg_stroke.color, true);
+}
+
+/// Smaller than the others: it sits in a 16px checkbox.
 pub fn icon_check(painter: &Painter, c: Pos2, col: Color32) {
-    let s = Stroke::new(STROKE, col);
-    painter.line_segment([c + vec2(-4.5, 0.5), c + vec2(-1.5, 3.5)], s);
-    painter.line_segment([c + vec2(-1.5, 3.5), c + vec2(4.5, -3.0)], s);
+    lucide::paint(painter, Icon::Check, c, 14.0, col);
 }
 
 /// Chevron: pointing right when closed, down when open.
 pub fn icon_chevron(painter: &Painter, c: Pos2, col: Color32, open: bool) {
-    let s = Stroke::new(STROKE, col);
-    if open {
-        painter.line_segment([c + vec2(-3.5, -1.5), c + vec2(0.0, 2.0)], s);
-        painter.line_segment([c + vec2(0.0, 2.0), c + vec2(3.5, -1.5)], s);
-    } else {
-        painter.line_segment([c + vec2(-1.5, -3.5), c + vec2(2.0, 0.0)], s);
-        painter.line_segment([c + vec2(2.0, 0.0), c + vec2(-1.5, 3.5)], s);
-    }
+    lucide::paint(painter, if open { Icon::ChevronDown } else { Icon::ChevronRight }, c, ICON_SIZE, col);
 }
 
 #[cfg(test)]
