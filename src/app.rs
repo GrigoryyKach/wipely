@@ -21,6 +21,7 @@ use wipely::scan::{Confidence, Group, Item, Kind, Mode, ScanResult};
 use wipely::util::{format_utc, human_size, now_secs};
 
 mod cleaner_ui;
+mod tracked_ui;
 
 pub const ACCENT: theme::Accent = theme::Accent::new(0x62d04f, 0x2e7d1c, 0x141415, 0xffffff);
 
@@ -31,6 +32,8 @@ pub struct Launch {
     pub prefix: String,
     pub theme: Option<ThemeMode>,
     pub lang: Option<Lang>,
+    /// `--track <setup file>` (the Explorer menu entry): start tracking this installer.
+    pub track: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -77,6 +80,7 @@ enum Msg {
     CleanStatus(String),
     CleanDone(Vec<wipely::cleaner::CleanResult>, Vec<String>),
     BigDone(wipely::bigfiles::Found),
+    Track(tracked_ui::TrackMsg),
 }
 
 struct Setup {
@@ -137,7 +141,7 @@ struct ShotDriver {
     done: Arc<std::sync::atomic::AtomicBool>,
 }
 
-const SHOT_STEPS: [&str; 9] = ["list", "setup", "review", "quarantine", "settings", "summary", "cleaner", "cleaner-confirm", "large"];
+const SHOT_STEPS: [&str; 12] = ["list", "setup", "review", "quarantine", "settings", "summary", "cleaner", "cleaner-confirm", "large", "tracked", "track-running", "track-review"];
 
 pub struct App {
     cfg: Config,
@@ -176,6 +180,7 @@ pub struct App {
     shot: Option<ShotDriver>,
     intro: bool,
     cl: cleaner_ui::CleanerUi,
+    track: tracked_ui::TrackUi,
 }
 
 fn s_of(lang: Lang) -> &'static S {
@@ -249,7 +254,15 @@ impl App {
             shot,
             intro,
             cl: Default::default(),
+            track: Default::default(),
         };
+        if !app.launch.demo {
+            app.track.recover = tracked_ui::marker_read();
+            if let Some(f) = app.launch.track.clone().filter(|_| app.cfg.track_installs && app.track.recover.is_none()) {
+                app.page = Page::Tracked;
+                app.start_track(&cc.egui_ctx, Some(f));
+            }
+        }
         app.reload(&cc.egui_ctx);
         app.refresh_quarantine();
         app
@@ -273,6 +286,7 @@ impl App {
         self.loading = true;
         if self.demo() {
             self.programs = demo::programs();
+            wipely::tracking::merge_tracked(&mut self.programs, &demo::tracked_records());
             self.loading = false;
             return;
         }
@@ -281,6 +295,10 @@ impl App {
         std::thread::spawn(move || {
             let mut p = programs::list_win32();
             p.extend(wipely::winrt::list_store());
+            // Tracked installs join the list (their records are readable without elevation).
+            if let Ok(wipely::ipc::Response::TrackedList { records, .. }) = Client::local().call(wipely::ipc::Request::TrackList) {
+                wipely::tracking::merge_tracked(&mut p, &records);
+            }
             let todo: Vec<(String, String)> = p.iter().filter(|x| x.size_kb.is_none()).filter_map(|x| x.install_location.clone().map(|l| (x.id.clone(), l))).collect();
             let _ = tx.send(Msg::Programs(p));
             ctx.request_repaint();
@@ -367,6 +385,7 @@ impl App {
                     }
                 }
                 Msg::Confirm(reason, reply) => self.flow = Flow::Confirm(reason, reply),
+                Msg::Track(m) => self.on_track_msg(ctx, m),
                 Msg::Prepared(res) => self.on_prepared(res),
                 Msg::Committed(res) => self.on_committed(ctx, res),
                 Msg::MultiRestore(want, res) => {
@@ -721,6 +740,22 @@ impl App {
                     self.cl.tab = 1;
                     self.start_big(ctx);
                 }
+                "tracked" => {
+                    self.flow = Flow::None;
+                    self.page = Page::Tracked;
+                    self.track.stage = tracked_ui::Stage::Idle;
+                    self.track.records = demo::tracked_records();
+                    self.track.loaded = true;
+                }
+                "track-running" => {
+                    self.track.stage = tracked_ui::Stage::Running { name: "Quartz Player".into(), with_installer: true, files: 1840, alive: 2, wrapped: false, since: std::time::Instant::now() - std::time::Duration::from_secs(47) };
+                }
+                "track-review" => {
+                    let (name, items) = demo::tracked_draft();
+                    let d = tracked_ui::DraftData { id: "demo".into(), name, method: "usn".into(), notes: vec!["The file and registry logs do not say which program made a change. Changes that could not be tied to the installer are marked Low and are not selected.".into()], items, stats: wipely::tracker::Stats { baseline_ms: 9400, reg_keys: 58_210, reg_values: 201_433, reg_bytes: 38 << 20, fs_seen: 1840, fs_noise: 612, finish_ms: 3100 } };
+                    let sel = d.items.iter().filter(|i| i.preselected(Mode::Moderate)).map(|i| i.id).collect();
+                    self.track.stage = tracked_ui::Stage::Review(tracked_ui::ReviewState { name: d.name.clone(), d, sel });
+                }
                 "summary" => {
                     self.page = Page::Uninstaller;
                     self.flow = Flow::Summary(Summary { moved: 21, failed: vec![], reboot: false, restore: "created (#412)".into(), dry: false, sessions: vec!["demo".into()], undone: None, working: false });
@@ -1011,13 +1046,14 @@ impl eframe::App for App {
             match self.page {
                 Page::Uninstaller => self.list_page(ui, &p, &ctx),
                 Page::Cleaner => self.cleaner_page(ui, &p, &ctx),
-                Page::Tracked => self.soon_page(ui, &p, s.nav_tracked, s.soon_tracked),
+                Page::Tracked => self.tracked_page(ui, &p, &ctx),
                 Page::Quarantine => self.quarantine_page(ui, &p, &ctx),
                 Page::Settings => self.settings_page(ui, &p, &ctx),
             }
         });
 
         self.dialogs(&ctx, &p);
+        self.tracked_dialogs(&ctx, &p);
         if self.page == Page::Cleaner {
             self.cleaner_dialogs(&ctx, &p);
         }
@@ -1026,12 +1062,6 @@ impl eframe::App for App {
 }
 
 impl App {
-    fn soon_page(&mut self, ui: &mut Ui, p: &Pal, name: &str, text: &str) {
-        ui.label(RichText::new(name).font(theme::medium(22.0)).color(p.text));
-        ui.add_space(8.0);
-        theme::hint(ui, text, p);
-    }
-
     fn toasts(&mut self, ctx: &egui::Context, p: &Pal) {
         let now = ctx.input(|i| i.time);
         if let Some((t, until)) = &self.toast {
@@ -1911,6 +1941,16 @@ impl App {
             let mut v = self.cfg.restore_points;
             if switch_row(ui, p, s.s_restore, s.s_restore_hint, &mut v) {
                 self.cfg.restore_points = v;
+                self.touch(ctx);
+            }
+            ui.add_space(10.0);
+            let mut menu = self.cfg.explorer_menu;
+            if switch_row(ui, p, s.s_menu, s.s_menu_hint, &mut menu) {
+                // Only on the user's action, and only the current user's own settings (HKCU).
+                let exe = std::env::current_exe().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
+                if self.demo() || wipely::procwatch::set_menu(wipely::procwatch::MENU_BASE, menu, &exe, s.t_menu_label) {
+                    self.cfg.explorer_menu = menu;
+                }
                 self.touch(ctx);
             }
             ui.add_space(10.0);

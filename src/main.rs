@@ -76,6 +76,7 @@ fn main() -> eframe::Result<()> {
             _ => None,
         }),
         lang: arg_value(&args, "--lang").and_then(|l| i18n::Lang::from_code(&l)),
+        track: arg_value(&args, "--track").map(Into::into),
     };
     let viewport = egui::ViewportBuilder::default()
         .with_title("Wipely")

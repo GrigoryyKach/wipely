@@ -1,6 +1,6 @@
 [package]
 name = "wipely"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2024"
 build = "build.rs"
 description = "Deep uninstaller and junk cleaner for Windows"
@@ -32,7 +32,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_Services", "Win32_System_Pipes", "Win32_System_IO", "Win32_System_LibraryLoader",
     "Win32_System_RestartManager", "Win32_System_Memory", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
     "Win32_System_Environment", "Win32_System_SystemInformation", "Win32_System_Diagnostics_ToolHelp",
-    "Win32_System_Time", "Win32_Globalization", "Win32_Graphics_Gdi",
+    "Win32_System_Time", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_UI_Controls_Dialogs",
 ] }
 windows-core = "0.62.2"
 windows = { version = "0.62.2", features = [

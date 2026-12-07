@@ -778,7 +778,7 @@ fn open_for_delete(p: &Path, dir: bool) -> std::io::Result<std::fs::File> {
 }
 
 /// Where the open handle really points (all links resolved), normalised like `canon`.
-fn final_path(f: &std::fs::File) -> Option<String> {
+pub(crate) fn final_path(f: &std::fs::File) -> Option<String> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
     let mut buf = vec![0u16; 1024];

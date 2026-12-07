@@ -55,6 +55,10 @@ pub struct Program {
 }
 
 impl Program {
+    /// An empty entry (used to build entries that do not come from the registry, and in tests).
+    pub fn blank() -> Program {
+        Program { id: String::new(), name: String::new(), publisher: String::new(), version: String::new(), install_date: String::new(), size_kb: None, install_location: None, display_icon: None, uninstall_string: None, quiet_uninstall_string: None, source: Source::Win32, arch: Arch::Unknown, per_user: false, key_path: None, product_code: None, system_component: false, is_update: false, url: None, all_values: vec![], store_full_name: None, removable: true }
+    }
     pub fn is_win32(&self) -> bool {
         matches!(self.source, Source::Win32 | Source::Msi)
     }

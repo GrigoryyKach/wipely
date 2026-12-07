@@ -33,7 +33,12 @@ pub struct Prepared {
     pub reboot_hint: bool,
     pub scan: ScanResult,
     pub mode: Mode,
+    /// The tracked-install record that belongs to this program, if any.
+    pub tracked_id: Option<String>,
 }
+
+/// Items that come from a tracked record carry their record id plus this offset in the review list.
+pub const TRACKED_BASE: u32 = 1_000_000;
 
 pub fn restore_text(r: &Option<RestorePoint>) -> String {
     match r {
@@ -111,9 +116,27 @@ pub fn prepare(client: &Client, program: &Program, all: &[Program], opts: &Optio
     } else if opts.forced {
         p.uninstall_note = "forced uninstall: the built-in uninstaller was skipped".into();
     }
-    match client.call(Request::Scan { evidence })? {
-        Response::Scan { result } => p.scan = result,
-        r => return Err(err(r)),
+    p.tracked_id = if program.source == Source::Tracked { program.id.strip_prefix("tracked:").map(|s| s.to_string()) } else { crate::tracking::tracked_marker(program) };
+    let others = evidence.others.clone();
+    if program.source != Source::Tracked {
+        match client.call(Request::Scan { evidence })? {
+            Response::Scan { result } => p.scan = result,
+            r => return Err(err(r)),
+        }
+    }
+    if let Some(rid) = p.tracked_id.clone() {
+        match client.call(Request::TrackedScan { record_id: rid, others })? {
+            Response::Scan { result } => {
+                // The record is authoritative: its items replace a guess about the same thing.
+                let same = |a: &Item, b: &Item| a.kind == b.kind && a.target.eq_ignore_ascii_case(&b.target) && a.value == b.value;
+                let tracked: Vec<Item> = result.items.into_iter().map(|mut i| { i.id += TRACKED_BASE; i }).collect();
+                p.scan.items.retain(|g| !tracked.iter().any(|t| same(g, t)));
+                p.scan.notes.extend(result.notes);
+                p.scan.items.extend(tracked);
+            }
+            r if program.source == Source::Tracked => return Err(err(r)),
+            r => p.scan.notes.push(format!("The tracked record could not be used: {}", err(r))),
+        }
     }
     Ok(p)
 }
@@ -137,14 +160,21 @@ pub fn selected_specs(prepared: &Prepared, selected: &[u32], unlocked: &[u32]) -
         .scan
         .items
         .iter()
-        .filter(|i| selected.contains(&i.id) && (i.selectable() || (unlocked.contains(&i.id) && i.unlockable(prepared.mode))))
+        .filter(|i| i.id < TRACKED_BASE && selected.contains(&i.id) && (i.selectable() || (unlocked.contains(&i.id) && i.unlockable(prepared.mode))))
         .map(|i| ItemSpec { kind: i.kind, target: i.target.clone(), value: i.value.clone() })
         .collect()
 }
 
 pub fn commit(client: &Client, prepared: &Prepared, selected: &[u32], unlocked: &[u32], restore: &Option<RestorePoint>, dry_run: bool) -> Result<Committed, String> {
     let specs = selected_specs(prepared, selected, unlocked);
-    match client.call(Request::Quarantine { program: prepared.program_name.clone(), restore_point: restore_text(restore), items: specs, dry_run })? {
+    // Items of a tracked record are named to the helper by record id and item id, never by path.
+    let tracked = prepared.tracked_id.clone().map(|record_id| crate::track_ipc::TrackedSel {
+        record_id,
+        item_ids: prepared.scan.items.iter().filter(|i| i.id >= TRACKED_BASE && selected.contains(&i.id) && i.selectable()).map(|i| i.id - TRACKED_BASE).collect(),
+        others: prepared.evidence.others.clone(),
+    });
+    let tracked = tracked.filter(|t| !t.item_ids.is_empty());
+    match client.call(Request::Quarantine { program: prepared.program_name.clone(), restore_point: restore_text(restore), items: specs, dry_run, tracked })? {
         Response::Quarantine { session_id, results, reboot_needed } => Ok(Committed { session_id, results, reboot_needed }),
         r => Err(err(r)),
     }
@@ -156,7 +186,7 @@ mod tests {
     use crate::scan::{Confidence, Kind};
 
     fn kept(id: u32) -> Item {
-        Item { id, kind: Kind::Dir, target: format!("C:\\x\\{}", id), value: None, size: 0, confidence: Confidence::Medium, reason: String::new(), shared_kept: true, user_data: false, shared_with: "Other".into(), shared_similar: false }
+        Item { id, kind: Kind::Dir, target: format!("C:\\x\\{}", id), value: None, size: 0, confidence: Confidence::Medium, reason: String::new(), shared_kept: true, user_data: false, shared_with: "Other".into(), shared_similar: false, listed_only: false }
     }
 
     #[test]

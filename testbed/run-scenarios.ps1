@@ -85,8 +85,16 @@ $needs = @{
     'neighbour_survives' = @()
     'cleaner_all'       = @()
     'cleaner_links'     = @()
+    'track_inno'        = @()
+    'track_nsis'        = @()
+    'track_portable'    = @()
+    'track_tamper'      = @()
+    'track_resume'      = @()
+    'track_nojournal'   = @()
 }
-$order = 'dry_run_nochange', 'undo_restores', 'msi_full', 'inno_leftovers', 'nsis_leftovers', 'forced_broken', 'batch_two', 'locked_file', 'helper_ipc', 'regfile_live', 'restore_point', 'neighbour_survives', 'cleaner_all', 'cleaner_links'
+$order = 'dry_run_nochange', 'undo_restores', 'msi_full', 'inno_leftovers', 'nsis_leftovers', 'forced_broken', 'batch_two', 'locked_file', 'helper_ipc', 'regfile_live', 'restore_point', 'neighbour_survives', 'cleaner_all', 'cleaner_links', 'track_inno', 'track_nsis', 'track_portable', 'track_tamper', 'track_resume', 'track_nojournal'
+# `-Only a,b` arrives as one string "a,b" when the script is started with -File: split it.
+$Only = @($Only | ForEach-Object { $_ -split '[,;\s]+' } | Where-Object { $_ })
 if ($Only.Count -gt 0) { $order = $order | Where-Object { $Only -contains $_ } }
 
 Install-Garnet
@@ -97,12 +105,13 @@ foreach ($name in $order) {
     $report = Join-Path $Results "$name.json"
     Remove-Item $report -ErrorAction SilentlyContinue
     $p = Start-Process $wipely -ArgumentList '--scenario', $name, '--report', "`"$report`"" -PassThru -WindowStyle Hidden
-    if (-not $p.WaitForExit($(if ($name -eq 'cleaner_all') { 1500000 } else { 300000 }))) {
+    if (-not $p.WaitForExit($(if ($name -eq 'cleaner_all') { 1500000 } elseif ($name -like 'track_*') { 900000 } else { 300000 }))) {
         Write-Host "scenario $name timed out"
         Stop-Process -Id $p.Id -Force
         $summary += [pscustomobject]@{ scenario = $name; passed = $false; note = 'timeout' }
         continue
     }
+    Copy-Item (Join-Path $env:ProgramData 'Wipely\Logs') (Join-Path $Results 'logs') -Recurse -Force -ErrorAction SilentlyContinue
     if (Test-Path $report) {
         $j = Get-Content $report -Raw | ConvertFrom-Json
         $failed = @($j.checks | Where-Object { -not $_.ok } | ForEach-Object { $_.name })

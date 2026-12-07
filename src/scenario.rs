@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 mod cleaner_sc;
+mod track_sc;
 
 const VENDOR: &str = "WipelyTestlab";
 
@@ -408,7 +409,7 @@ fn sc_locked_file() -> Report {
     let _held = std::fs::OpenOptions::new().read(true).share_mode(1).open(dir.join("held.dat")).unwrap();
     let c = Client::local();
     let spec = ItemSpec { kind: Kind::Dir, target: dir.to_string_lossy().to_string(), value: None };
-    let resp = c.call(Request::Quarantine { program: "Locked Tool".into(), restore_point: String::new(), items: vec![spec], dry_run: false });
+    let resp = c.call(Request::Quarantine { program: "Locked Tool".into(), restore_point: String::new(), items: vec![spec], dry_run: false, tracked: None });
     match resp {
         Ok(Response::Quarantine { results, reboot_needed, session_id }) => {
             r.check("the item was handled", results.iter().all(|i| i.ok), format!("{:?}", results.iter().map(|i| (i.status.clone(), i.note.clone())).collect::<Vec<_>>()));
@@ -471,7 +472,7 @@ fn sc_helper_ipc() -> Report {
             let good = serde_json::to_string(&Request::Hello { token: token.clone(), dirs: Default::default() }).unwrap();
             let a = talk(&f2, &good);
             r.check("the right token is accepted", a.contains("\"Ok\""), a.trim().to_string());
-            let q = serde_json::to_string(&Request::Quarantine { program: "x".into(), restore_point: String::new(), items: vec![ItemSpec { kind: Kind::Dir, target: "C:\\Windows\\System32".into(), value: None }], dry_run: false }).unwrap();
+            let q = serde_json::to_string(&Request::Quarantine { program: "x".into(), restore_point: String::new(), items: vec![ItemSpec { kind: Kind::Dir, target: "C:\\Windows\\System32".into(), value: None }], dry_run: false, tracked: None }).unwrap();
             let a = talk(&f2, &q);
             r.check("the helper rejects a protected path itself", a.contains("Err") && !a.contains("Quarantine"), a.trim().chars().take(120).collect::<String>());
             let bad_unins = serde_json::to_string(&Request::RunUninstaller { key_path: "C:\\evil.exe".into(), quiet: false, timeout_secs: 5 }).unwrap();
@@ -602,6 +603,12 @@ pub fn run_scenario(name: &str, report: &Path) -> i32 {
         "neighbour_survives" => sc_neighbour(),
         "cleaner_all" => cleaner_sc::sc_cleaner_all(),
         "cleaner_links" => cleaner_sc::sc_cleaner_links(),
+        "track_inno" => track_sc::sc_track_inno(),
+        "track_nsis" => track_sc::sc_track_nsis(),
+        "track_portable" => track_sc::sc_track_portable(),
+        "track_tamper" => track_sc::sc_track_tamper(),
+        "track_resume" => track_sc::sc_track_resume(),
+        "track_nojournal" => track_sc::sc_track_nojournal(),
         other => {
             let mut r = Report::new(other);
             r.check("known scenario", false, "unknown scenario name");

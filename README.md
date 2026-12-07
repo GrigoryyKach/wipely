@@ -6,7 +6,7 @@ A deep uninstaller and junk cleaner for Windows. Pick a program, let its own uni
 
 The look is the NIMVORO suite base: a graphite ramp in light and dark, IBM Plex Sans and Plex Mono (bundled, SIL Open Font License), hairlines instead of shadows and one green accent.
 
-This is version 0.2.2: the uninstaller and the junk cleaner. Install tracking is planned and is shown as "coming soon" in the window.
+This is version 0.3.0: the uninstaller, the junk cleaner and install tracking.
 
 ## What it does
 
@@ -17,6 +17,18 @@ This is version 0.2.2: the uninstaller and the junk cleaner. Install tracking is
 - **Restore point.** Before a removal, a System Restore point is offered (ticked by default, can be unticked per removal). If Windows skips it or System Restore is off, the app says so and asks before it continues.
 - **Dry run.** A mode that shows exactly what would be removed and changes nothing.
 - **Batch.** Tick several programs and remove them one after another with a single restore point and a single administrator prompt.
+
+## Install tracking
+
+Install a program **with tracking** and Wipely records exactly what its installer changed, so that uninstalling later removes exactly that. Open **Tracked installs**, press *Install with tracking*, pick a setup file (or drop it on the page), and the installer starts as if you had double-clicked it (it asks for its own UAC prompt; Wipely never starts it with extra rights). Or press *Track an install I run myself*, run the installer yourself and press Stop. Cancel at any time: it drops the recording and changes nothing on the PC. There is never a background tracker: a session exists only between Start and Stop.
+
+- **What is recorded.** Files and folders from the NTFS change journal (read while the installer runs, so a long install cannot wrap it); if a drive has no journal, a snapshot of the key folders (Program Files, ProgramData, AppData, Start menu, Desktop) is used instead, and the result says so. Registry before/after of `HKLM\SOFTWARE` (with `WOW6432Node` and Classes), `HKCU\Software` and the Services key, compared; services, scheduled tasks and firewall rules from the same comparison; shortcuts from the file changes. Noise is filtered: Defender, Windows Update, search indexer, prefetch, browser caches, Wipely's own folders, the page file, other programs' temp files, and a list of registry subtrees that change on their own.
+- **The follow-up of the process tree.** The installer's whole tree is followed, including `msiexec` and the temporary copies that Inno Setup and NSIS start. The session ends a few seconds after the last process has gone, or when you press Stop.
+- **Honest attribution.** The journal and the registry do not say which program made a change. A change is **High** only when it is tied to something the installer registered (its uninstall entry, services, Run values, folders named in them); a new folder is **Medium**; anything else is **Low** and is never ticked. After the session you see the whole result and can untick items before saving. Old registry values are kept only for values the installer modified, file contents are never recorded, and logs hold counts, not values.
+- **Uninstall from the record.** A tracked program appears in the program list (filter *Tracked*) and on the Tracked installs page. Created files and keys go through the quarantine like every other removal. A modified value is set back to its old value only while it still holds the value the installer wrote; otherwise it is kept and listed as "changed since the install". A created file that changed later, and a folder with newer user files, is not ticked. A folder or key that another installed program also uses is "Shared, kept". Files that existed before and were changed by the installer are listed, never deleted. The protection list still applies to every recorded item.
+- **Records are protected.** `%ProgramData%\Wipely\Tracked` is created by the helper and can be written only by Administrators and SYSTEM (other users can read). The helper refuses a folder or record with another owner, extra write access or a link, and parses records strictly (unknown fields, `..` paths, bad keys or data are refused). The window never sends paths or registry values to the helper: it names a record and item ids.
+- **An interrupted session.** If Wipely or the PC closes during a session, the next start offers to finish it (only the file changes can be recovered) or discard it.
+- **Settings.** *Track installs started from Wipely* (on by default) and an optional Explorer menu entry *Install with Wipely tracking* for setup files (off by default; it only changes your own user settings, `HKCU`).
 
 ## Junk cleaner
 
@@ -65,6 +77,7 @@ Command line:
 | `--shot <dir> --prefix <p>` | With `--demo`: save screenshots of the main screens and exit |
 | `--dry-run-report <file> [--program <name>] [--limit <n>]` | Read-only scan of installed programs; writes a text report with user paths anonymised |
 | `--cleaner-report <file>` | Read-only analysis of the junk categories (sizes and counts, no paths); the file must be under `%TEMP%`; nothing is cleaned |
+| `--track <setup file>` | Open Tracked installs and start tracking this installer (the Explorer menu entry uses it) |
 | `--scenario <name> --report <file>` | A test scenario (real removals); **refuses to run outside Windows Sandbox** |
 
 `WIPELY_DATA_DIR` and `WIPELY_CONFIG_DIR` move the data and the settings (used by tests).

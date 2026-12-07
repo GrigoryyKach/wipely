@@ -53,7 +53,7 @@ pub fn programs() -> Vec<Program> {
 
 fn it(id: u32, kind: Kind, target: &str, value: Option<&str>, size: u64, conf: Confidence, reason: &str) -> Item {
     let user_data = kind == Kind::File && wipely::protect::is_user_data(target);
-    Item { id, kind, target: target.into(), value: value.map(|s| s.into()), size, confidence: conf, reason: reason.into(), shared_kept: false, user_data, shared_with: String::new(), shared_similar: false }
+    Item { id, kind, target: target.into(), value: value.map(|s| s.into()), size, confidence: conf, reason: reason.into(), shared_kept: false, user_data, shared_with: String::new(), shared_similar: false, listed_only: false }
 }
 
 pub fn review_items() -> Vec<Item> {
@@ -83,7 +83,7 @@ pub fn review_items() -> Vec<Item> {
         it(22, Kind::Shortcut, "C:\\Users\\demo\\AppData\\Roaming\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar\\Quartz Player.lnk", None, 2048, Medium, "the shortcut's target no longer exists"),
     ];
     v[5].shared_kept = true;
-    v.push(Item { id: 23, kind: Kind::File, target: "C:\\Users\\demo\\AppData\\Roaming\\Nordlight\\Quartz Player\\my-songs.xlsx".into(), value: None, size: 90 << 10, confidence: Confidence::Medium, reason: "a file in the program's AppData folder".into(), shared_kept: false, user_data: true, shared_with: String::new(), shared_similar: false });
+    v.push(Item { id: 23, kind: Kind::File, target: "C:\\Users\\demo\\AppData\\Roaming\\Nordlight\\Quartz Player\\my-songs.xlsx".into(), value: None, size: 90 << 10, confidence: Confidence::Medium, reason: "a file in the program's AppData folder".into(), shared_kept: false, user_data: true, shared_with: String::new(), shared_similar: false, listed_only: false });
     v
 }
 
@@ -238,4 +238,28 @@ pub fn big_found() -> wipely::bigfiles::Found {
         scanned_bytes: 214 << 30,
         cancelled: false,
     }
+}
+
+pub fn tracked_records() -> Vec<wipely::tracking::TrackedSummary> {
+    vec![
+        wipely::tracking::TrackedSummary { id: "t1-demo".into(), name: "Quartz Studio".into(), installer: "quartz-studio-setup.exe".into(), finished: 1_796_000_000, method: "usn".into(), files: 214, registry: 38, other: 2, link_keys: vec![], install_dir: Some("C:\\Program Files\\Nordlight\\Quartz Studio".into()), size: 412 << 20 },
+        wipely::tracking::TrackedSummary { id: "t2-demo".into(), name: "Flint Notes (portable)".into(), installer: "flint-notes.msi".into(), finished: 1_795_000_000, method: "snapshot".into(), files: 41, registry: 6, other: 0, link_keys: vec![], install_dir: Some("D:\\Tools\\Flint Notes".into()), size: 58 << 20 },
+    ]
+}
+
+pub fn tracked_draft() -> (String, Vec<Item>) {
+    use Confidence::*;
+    let items = vec![
+        it(1, Kind::Dir, "C:\\Program Files\\Nordlight\\Quartz Studio", None, 412 << 20, High, "created by the installer; inside a folder the installer registered"),
+        it(2, Kind::Dir, "C:\\ProgramData\\Nordlight", None, 3 << 20, Medium, "created by the installer; a new folder in a program location"),
+        it(3, Kind::Shortcut, "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Quartz Studio.lnk", None, 1200, Medium, "created by the installer; a shortcut created during the install"),
+        it(4, Kind::File, "C:\\Users\\demo\\AppData\\Roaming\\notes-sync.cache", None, 220 << 10, Low, "created by the installer; could not be tied to the installer"),
+        it(5, Kind::RegKey, "HKLM\\SOFTWARE\\Nordlight\\Quartz Studio", None, 0, High, "created by the installer; refers to a folder the installer registered"),
+        it(6, Kind::RegKey, "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\QuartzStudio", None, 0, High, "created by the installer; the program's own uninstall entry"),
+        it(7, Kind::RegValue, "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", Some("QuartzStudioTray"), 0, High, "created by the installer; refers to a folder the installer registered"),
+        it(8, Kind::RegValue, "HKCU\\Software\\Classes\\.qsp", Some(""), 0, Low, "changed by the installer; could not be tied to the installer"),
+        it(9, Kind::Service, "QuartzUpdater", None, 0, High, "created by the installer; service; refers to a folder the installer registered"),
+        it(10, Kind::Task, "\\Nordlight\\Quartz Update Check", None, 0, High, "created by the installer; runs a program in a folder the installer registered"),
+    ];
+    ("Quartz Studio".into(), items)
 }

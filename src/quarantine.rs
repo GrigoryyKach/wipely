@@ -558,7 +558,7 @@ pub fn locking_processes(path: &Path) -> Vec<String> {
     out
 }
 
-fn get_sddl(p: &Path) -> Option<String> {
+pub(crate) fn get_sddl(p: &Path) -> Option<String> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Authorization::*;
     use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION};

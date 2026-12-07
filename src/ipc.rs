@@ -25,11 +25,25 @@ pub enum Request {
     SetMultiRestore { enable: bool },
     RunUninstaller { key_path: String, quiet: bool, timeout_secs: u64 },
     RemoveStorePackage { full_name: String },
-    Quarantine { program: String, restore_point: String, items: Vec<ItemSpec>, dry_run: bool },
+    /// `tracked`: items of a tracked-install record, named by record id and item ids (never by path).
+    Quarantine { program: String, restore_point: String, items: Vec<ItemSpec>, dry_run: bool, #[serde(default)] tracked: Option<crate::track_ipc::TrackedSel> },
     RestoreFromQuarantine { session_id: String, only: Option<Vec<u32>>, overwrite: bool },
     DeleteSession { session_id: String },
-    /// Reserved for install tracking (W3).
-    UsnSnapshot,
+    /// Starts an install-tracking session: the helper takes the baseline. `installer` is a file name only.
+    TrackStart { name: String, installer: String },
+    TrackStatus { id: String },
+    /// Ends the session and returns what changed, for the user to review. Nothing is stored yet.
+    TrackFinish { id: String },
+    /// Stores the reviewed result: `keep` are the item ids the user left ticked.
+    TrackSave { id: String, keep: Vec<u32>, name: String },
+    /// Drops a session or its unsaved result. Nothing on the PC was changed.
+    TrackCancel { id: String },
+    /// Finishes a session that was interrupted (the window or the PC closed).
+    TrackResume { id: String },
+    TrackList,
+    TrackedScan { record_id: String, others: Vec<scan::Other> },
+    /// Forgets a record (removes the record only, never anything it describes).
+    TrackedForget { record_id: String },
     /// Cleans one junk category. Only a category id from the built-in rules is accepted; `root` must be one of the
     /// folders the helper itself derives for it, `rels` are paths relative to that folder. Never a free path.
     Clean { category: String, root: Option<String>, rels: Option<Vec<String>>, dry_run: bool },
@@ -53,6 +67,11 @@ pub enum Response {
     Quarantine { session_id: String, results: Vec<ItemResult>, reboot_needed: bool },
     Restore { results: Vec<RestoreResult> },
     Cleaned { result: crate::cleaner::CleanResult },
+    TrackStarted { id: String, method: String, notes: Vec<String>, stats: crate::tracker::Stats },
+    TrackStatus { files: u64, wrapped: bool },
+    TrackDraft { id: String, name: String, method: String, notes: Vec<String>, items: Vec<scan::Item>, stats: crate::tracker::Stats },
+    TrackSaved { record_id: String },
+    TrackedList { records: Vec<crate::tracking::TrackedSummary>, problems: Vec<String> },
 }
 
 const MAX_ITEMS: usize = 200_000;
@@ -98,7 +117,40 @@ pub fn validate(req: &Request) -> Result<(), String> {
                 return Err("bad package name".into());
             }
         }
-        Request::Quarantine { items, restore_point, .. } => {
+        Request::TrackStart { name, installer } => {
+            if name.trim().is_empty() || name.len() > 200 || name.chars().any(|c| c.is_control()) {
+                return Err("bad program name".into());
+            }
+            if installer.len() > 200 || installer.contains(['\\', '/']) || installer.chars().any(|c| c.is_control()) {
+                return Err("the installer must be a file name".into());
+            }
+        }
+        Request::TrackStatus { id } | Request::TrackFinish { id } | Request::TrackCancel { id } | Request::TrackResume { id } => {
+            if !safe_id(id) {
+                return Err("bad session id".into());
+            }
+        }
+        Request::TrackSave { id, keep, name } => {
+            if !safe_id(id) || keep.len() > MAX_ITEMS || name.trim().is_empty() || name.len() > 200 || name.chars().any(|c| c.is_control()) {
+                return Err("bad save request".into());
+            }
+        }
+        Request::TrackedScan { record_id, others } => {
+            if !safe_id(record_id) || others.len() > 5000 {
+                return Err("bad record".into());
+            }
+        }
+        Request::TrackedForget { record_id } => {
+            if !safe_id(record_id) {
+                return Err("bad record".into());
+            }
+        }
+        Request::Quarantine { items, restore_point, tracked, .. } => {
+            if let Some(t) = tracked {
+                if !safe_id(&t.record_id) || t.item_ids.len() > MAX_ITEMS || t.others.len() > 5000 {
+                    return Err("bad tracked selection".into());
+                }
+            }
             if items.len() > MAX_ITEMS {
                 return Err("too many items".into());
             }
@@ -133,7 +185,7 @@ pub fn validate(req: &Request) -> Result<(), String> {
                 return Err("only the built-in Windows cleanup handlers can run".into());
             }
         }
-        Request::Ping | Request::CleanRecycle { .. } | Request::ListPrograms | Request::UsnSnapshot | Request::Shutdown | Request::RestorePointStatus | Request::SetMultiRestore { .. } => {}
+        Request::Ping | Request::CleanRecycle { .. } | Request::ListPrograms | Request::TrackList | Request::Shutdown | Request::RestorePointStatus | Request::SetMultiRestore { .. } => {}
     }
     Ok(())
 }
@@ -160,6 +212,11 @@ pub fn validate_item(it: &ItemSpec) -> Result<(), String> {
 #[derive(Default)]
 pub struct HelperState {
     pub dirs: Option<UserDirs>,
+    pub tracker: Option<crate::tracker::Tracker>,
+    pub drafts: std::collections::HashMap<String, crate::tracker::Draft>,
+    /// Tests and Sandbox scenarios only: where and what to track instead of the whole machine.
+    pub test_opts: Option<crate::tracker::TrackOpts>,
+    pub test_store: Option<crate::tracking::Store>,
 }
 
 /// Executes one request. Used by the helper loop and by the in-process client.
@@ -198,7 +255,7 @@ pub fn handle(st: &mut HelperState, req: Request) -> Response {
             Ok(()) => Response::Ok,
             Err(message) => Response::Err { message },
         },
-        Request::Quarantine { program, restore_point, items, dry_run } => {
+        Request::Quarantine { program, restore_point, items, dry_run, tracked } => {
             let mut s = if dry_run {
                 Session::dry(&program)
             } else {
@@ -208,7 +265,14 @@ pub fn handle(st: &mut HelperState, req: Request) -> Response {
                 }
             };
             s.manifest.restore_point = restore_point;
-            let results = engine::remove_items(&mut s, &items, dry_run);
+            let mut results = Vec::new();
+            if let Some(sel) = &tracked {
+                match crate::track_ipc::apply_selection(st, &mut s, sel, dry_run) {
+                    Ok(r) => results.extend(r),
+                    Err(message) => return Response::Err { message },
+                }
+            }
+            results.extend(engine::remove_items(&mut s, &items, dry_run));
             let _ = s.save();
             Response::Quarantine { session_id: s.manifest.id.clone(), results, reboot_needed: s.manifest.reboot_needed }
         }
@@ -238,7 +302,15 @@ pub fn handle(st: &mut HelperState, req: Request) -> Response {
             Ok(result) => Response::Cleaned { result },
             Err(message) => Response::Err { message },
         },
-        Request::UsnSnapshot => Response::Err { message: "install tracking arrives in a later version".into() },
+        Request::TrackStart { name, installer } => crate::track_ipc::start(st, name, installer),
+        Request::TrackStatus { id } => crate::track_ipc::status(st, &id),
+        Request::TrackFinish { id } => crate::track_ipc::finish(st, &id),
+        Request::TrackSave { id, keep, name } => crate::track_ipc::save(st, &id, &keep, &name),
+        Request::TrackCancel { id } => crate::track_ipc::cancel(st, &id),
+        Request::TrackResume { id } => crate::track_ipc::resume(st, &id),
+        Request::TrackList => crate::track_ipc::list(st),
+        Request::TrackedScan { record_id, others } => crate::track_ipc::scan(st, &record_id, &others),
+        Request::TrackedForget { record_id } => crate::track_ipc::forget(st, &record_id),
         Request::Shutdown => Response::Ok,
     }
 }
@@ -553,14 +625,14 @@ mod tests {
     #[test]
     fn bad_paths_are_rejected() {
         for t in ["C:\\Windows\\System32", "C:\\", "C:\\Program Files", "relative", "\\\\server\\share", "C:\\Users\\bob\\Documents"] {
-            let r = validate(&Request::Quarantine { program: "p".into(), restore_point: String::new(), items: vec![item(Kind::Dir, t)], dry_run: true });
+            let r = validate(&Request::Quarantine { program: "p".into(), restore_point: String::new(), items: vec![item(Kind::Dir, t)], dry_run: true, tracked: None });
             assert!(r.is_err(), "{} must be rejected", t);
         }
-        assert!(validate(&Request::Quarantine { program: "p".into(), restore_point: String::new(), items: vec![item(Kind::RegKey, "HKLM\\SOFTWARE\\Microsoft")], dry_run: true }).is_err());
-        assert!(validate(&Request::Quarantine { program: "p".into(), restore_point: String::new(), items: vec![item(Kind::Service, "Spooler")], dry_run: true }).is_err());
-        assert!(validate(&Request::Quarantine { program: "p".into(), restore_point: String::new(), items: vec![item(Kind::Driver, "x")], dry_run: true }).is_err());
-        assert!(validate(&Request::Quarantine { program: "p".into(), restore_point: String::new(), items: vec![item(Kind::Task, "\\Microsoft\\Windows\\X")], dry_run: true }).is_err());
-        assert!(validate(&Request::Quarantine { program: "p".into(), restore_point: String::new(), items: vec![item(Kind::Dir, "D:\\Games\\Some Game")], dry_run: true }).is_ok());
+        assert!(validate(&Request::Quarantine { program: "p".into(), restore_point: String::new(), items: vec![item(Kind::RegKey, "HKLM\\SOFTWARE\\Microsoft")], dry_run: true, tracked: None }).is_err());
+        assert!(validate(&Request::Quarantine { program: "p".into(), restore_point: String::new(), items: vec![item(Kind::Service, "Spooler")], dry_run: true, tracked: None }).is_err());
+        assert!(validate(&Request::Quarantine { program: "p".into(), restore_point: String::new(), items: vec![item(Kind::Driver, "x")], dry_run: true, tracked: None }).is_err());
+        assert!(validate(&Request::Quarantine { program: "p".into(), restore_point: String::new(), items: vec![item(Kind::Task, "\\Microsoft\\Windows\\X")], dry_run: true, tracked: None }).is_err());
+        assert!(validate(&Request::Quarantine { program: "p".into(), restore_point: String::new(), items: vec![item(Kind::Dir, "D:\\Games\\Some Game")], dry_run: true, tracked: None }).is_ok());
     }
 
     #[test]
@@ -583,7 +655,7 @@ mod tests {
 
     #[test]
     fn messages_round_trip() {
-        let r = Request::Quarantine { program: "p".into(), restore_point: "x".into(), items: vec![item(Kind::Dir, "D:\\x")], dry_run: true };
+        let r = Request::Quarantine { program: "p".into(), restore_point: "x".into(), items: vec![item(Kind::Dir, "D:\\x")], dry_run: true, tracked: None };
         let s = serde_json::to_string(&r).unwrap();
         assert!(!s.contains('\n'));
         let back: Request = serde_json::from_str(&s).unwrap();
@@ -630,7 +702,7 @@ mod tests {
     #[test]
     fn handle_rejects_before_working() {
         let mut st = HelperState::default();
-        let r = handle(&mut st, Request::Quarantine { program: "p".into(), restore_point: String::new(), items: vec![item(Kind::Dir, "C:\\Windows")], dry_run: false });
+        let r = handle(&mut st, Request::Quarantine { program: "p".into(), restore_point: String::new(), items: vec![item(Kind::Dir, "C:\\Windows")], dry_run: false, tracked: None });
         assert!(matches!(r, Response::Err { .. }));
     }
 }

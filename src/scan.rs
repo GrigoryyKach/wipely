@@ -85,6 +85,9 @@ pub struct Item {
     /// Kept only because its name is similar to another program's, not because it is really shared.
     #[serde(default)]
     pub shared_similar: bool,
+    /// Shown for information only (a tracked change that must not be undone, such as a file that existed before).
+    #[serde(default)]
+    pub listed_only: bool,
 }
 
 impl Item {
@@ -92,7 +95,7 @@ impl Item {
         self.kind.group()
     }
     pub fn selectable(&self) -> bool {
-        !self.shared_kept && self.kind != Kind::Driver
+        !self.shared_kept && !self.listed_only && self.kind != Kind::Driver
     }
     /// A kept item can be ticked by hand, after a confirmation, in Advanced mode only.
     pub fn unlockable(&self, mode: Mode) -> bool {
@@ -352,7 +355,7 @@ impl<'a> Ctx<'a> {
         };
         let user_data = matches!(kind, Kind::File) && protect::is_user_data(target);
         self.next += 1;
-        self.items.push(Item { id: self.next, kind, target: target.to_string(), value: value.map(|s| s.to_string()), size, confidence: conf, reason, shared_kept: false, user_data, shared_with: String::new(), shared_similar: false });
+        self.items.push(Item { id: self.next, kind, target: target.to_string(), value: value.map(|s| s.to_string()), size, confidence: conf, reason, shared_kept: false, user_data, shared_with: String::new(), shared_similar: false, listed_only: false });
         Some(self.items.len() - 1)
     }
 
@@ -1030,7 +1033,7 @@ mod tests {
     use super::*;
 
     fn item(conf: Confidence, shared: bool, user: bool) -> Item {
-        Item { id: 1, kind: Kind::File, target: "C:\\x\\a".into(), value: None, size: 0, confidence: conf, reason: String::new(), shared_kept: shared, user_data: user, shared_with: String::new(), shared_similar: false }
+        Item { id: 1, kind: Kind::File, target: "C:\\x\\a".into(), value: None, size: 0, confidence: conf, reason: String::new(), shared_kept: shared, user_data: user, shared_with: String::new(), shared_similar: false, listed_only: false }
     }
 
     #[test]

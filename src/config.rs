@@ -18,8 +18,10 @@ pub struct Config {
     pub show_system: bool,
     pub show_updates: bool,
     pub check_updates: bool,
-    /// Reserved for install tracking (W3).
+    /// Show the install-tracking options (nothing ever runs in the background).
     pub track_installs: bool,
+    /// The Explorer menu entry "Install with Wipely tracking" (current user only). Off by default.
+    pub explorer_menu: bool,
     pub first_run_done: bool,
     /// The user opted in to more than one restore point per day (sets a Windows value through the helper).
     pub allow_multi_restore: bool,
@@ -42,6 +44,7 @@ impl Default for Config {
             show_updates: false,
             check_updates: true,
             track_installs: true,
+            explorer_menu: false,
             first_run_done: false,
             allow_multi_restore: false,
             cleaner_reminder_weeks: 0,

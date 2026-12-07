@@ -30,6 +30,8 @@ if (Test-Path $results) { Remove-Item $results -Recurse -Force }
 New-Item -ItemType Directory -Force $results | Out-Null
 
 $cfg = (Get-Content (Join-Path $testbed 'wipely.wsb') -Raw).Replace('{{BUILD}}', $build).Replace('{{TESTBED}}', $testbed).Replace('{{RESULTS}}', $results)
+# Accept both `-Only a,b` and `-Only "a,b"`: the Sandbox script gets one comma-separated list either way.
+$Only = @($Only | ForEach-Object { $_ -split '[,;\s]+' } | Where-Object { $_ })
 if ($Only.Count -gt 0) {
     $cfg = $cfg.Replace('run-scenarios.ps1</Command>', 'run-scenarios.ps1 -Only ' + ($Only -join ',') + '</Command>')
 }
