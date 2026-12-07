@@ -262,14 +262,19 @@ pub fn import_text(text: &str) -> Result<usize, String> {
     Ok(dumps.len())
 }
 
-/// Imports a saved `.reg` text after checking every key and value in it against the protection list, so a saved file
-/// that was altered, or that came from a stricter or older rule set, cannot write into a protected area.
-pub fn import_text_checked(text: &str) -> Result<usize, String> {
+/// Imports a saved `.reg` text after checking it against the protection list the same way the removal did: a saved
+/// key (`as_values == false`) must pass the key check for every key in it; a saved value (`as_values == true`) must
+/// pass the value check for every value in it. A file that was altered, or one that came from a stricter or older
+/// rule set, cannot write into a protected area.
+pub fn import_text_checked(text: &str, as_values: bool) -> Result<usize, String> {
     let dumps = parse(text)?;
     for d in &dumps {
-        crate::protect::check_key(&d.path).map_err(|e| format!("protected: {}", e))?;
-        for (name, _) in &d.values {
-            crate::protect::check_value(&d.path, name).map_err(|e| format!("protected: {}", e))?;
+        if as_values {
+            for (name, _) in &d.values {
+                crate::protect::check_value(&d.path, name).map_err(|e| format!("protected: {}", e))?;
+            }
+        } else {
+            crate::protect::check_key(&d.path).map_err(|e| format!("protected: {}", e))?;
         }
     }
     for d in &dumps {
@@ -367,7 +372,7 @@ mod tests {
     fn saved_files_cannot_reach_protected_or_foreign_keys() {
         // Both refuse before anything is written to the registry.
         let bad = "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion]\r\n\"X\"=\"1\"\r\n";
-        assert!(import_text_checked(bad).is_err());
+        assert!(import_text_checked(bad, false).is_err());
         let other = "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\OtherSvc]\r\n\"X\"=\"1\"\r\n";
         assert!(import_text_under(other, "HKLM\\SYSTEM\\CurrentControlSet\\Services\\MySvc").is_err());
     }

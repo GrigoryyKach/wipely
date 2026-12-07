@@ -475,7 +475,7 @@ impl Session {
             Kind::RegKey | Kind::RegValue | Kind::SharedDll => {
                 let payload = self.payload_path(&item).ok_or_else(|| RestoreError::Other("nothing was saved for it".into()))?;
                 let bytes = std::fs::read(&payload).map_err(|e| RestoreError::Other(e.to_string()))?;
-                regfile::import_text_checked(&regfile::text_from_bytes(&bytes)).map_err(RestoreError::Other)?;
+                regfile::import_text_checked(&regfile::text_from_bytes(&bytes), item.kind != Kind::RegKey).map_err(RestoreError::Other)?;
                 self.set_status(idx, Status::Restored, "");
                 Ok(())
             }
