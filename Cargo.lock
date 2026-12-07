@@ -2894,7 +2894,7 @@ dependencies = [
 
 [[package]]
 name = "wipely"
-version = "0.3.1"
+version = "1.0.0"
 dependencies = [
  "dirs",
  "eframe",
