@@ -335,8 +335,10 @@ pub fn sc_track_tamper() -> Report {
     let q = c.call(Request::Quarantine { program: "Evil".into(), restore_point: String::new(), items: vec![], dry_run: false, tracked: Some(TrackedSel { record_id: "tevil-1".into(), item_ids: vec![1, 2, 3, 4], others: vec![] }) });
     r.check("the protection list stops every protected item of a record", Path::new("C:\\Windows\\System32\\kernel32.dll").exists() && key_exists(Hive::Hklm, "SYSTEM\\CurrentControlSet\\Control") && service_exists("RpcSs"), format!("{:?}", q.map(|x| matches!(x, Response::Quarantine { .. }))));
     // Wrong permissions: somebody else may write the record.
+    // The tracked removal may have dropped the record; write it again for the permission tests.
+    let _ = store.save(&evil);
     let path = store.dir.join("tevil-1.json");
-    let grant = std::process::Command::new("icacls").arg(&path).args(["/grant", "Everyone:W"]).output();
+    let grant = std::process::Command::new("icacls").arg(&path).args(["/grant", "*S-1-1-0:W"]).output();
     r.check("test setup: write access granted to Everyone", grant.as_ref().map(|o| o.status.success()).unwrap_or(false), grant.map(|o| String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)).unwrap_or_default());
     r.check("a record that Everyone can write is refused", store.load("tevil-1").is_err() && matches!(c.call(Request::TrackedScan { record_id: "tevil-1".into(), others: vec![] }), Ok(Response::Err { .. })), "");
     let (list, bad) = store.list();
@@ -344,7 +346,7 @@ pub fn sc_track_tamper() -> Report {
     // Wrong owner.
     let _ = std::process::Command::new("icacls").arg(&path).args(["/reset"]).output();
     let own = std::process::Command::new("icacls").arg(&path).args(["/setowner", &env("USERNAME")]).output();
-    r.check("test setup: owner changed to a normal account", own.map(|o| o.status.success()).unwrap_or(false), "");
+    r.check("test setup: owner changed to a normal account", own.as_ref().map(|o| o.status.success()).unwrap_or(false), own.map(|o| String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)).unwrap_or_default());
     r.check("a record owned by a normal account is refused", store.load("tevil-1").is_err(), "");
     let _ = std::process::Command::new("icacls").arg(&path).args(["/setowner", "Administrators"]).output();
     // A tampered file: edited content, then unknown fields and a path with ..

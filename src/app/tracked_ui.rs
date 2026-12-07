@@ -503,7 +503,7 @@ impl App {
         ui.add_space(4.0);
         ui.add(egui::Label::new(RichText::new(s.t_review_hint).font(theme::reg(13.0)).color(p.text2)).wrap());
         theme::meta(ui, &format!("{}  ·  {} s  ·  {} / {}", if r.d.method == "usn" { s.t_method_usn } else { s.t_method_snap }, r.d.stats.baseline_ms / 1000, r.d.stats.reg_keys, r.d.stats.reg_values), p);
-        for n in &r.d.notes {
+        for n in r.d.notes.iter().filter(|n| !n.contains("do not say which program")) {
             ui.add(egui::Label::new(RichText::new(n).font(theme::reg(12.5)).color(p.muted)).wrap());
         }
         ui.add_space(8.0);

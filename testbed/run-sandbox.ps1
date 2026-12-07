@@ -26,7 +26,7 @@ foreach ($f in 'Wipely.exe', 'WipelyHelper.exe') {
 if (-not (Get-Command WindowsSandbox.exe -ErrorAction SilentlyContinue)) { throw 'Windows Sandbox is not enabled.' }
 if (Get-Process WindowsSandbox, WindowsSandboxClient -ErrorAction SilentlyContinue) { throw 'A Windows Sandbox is already running. Close it first.' }
 
-if (Test-Path $results) { Remove-Item $results -Recurse -Force }
+if (Test-Path $results) { Get-ChildItem $results -Force | Remove-Item -Recurse -Force } else { New-Item -ItemType Directory $results | Out-Null }
 New-Item -ItemType Directory -Force $results | Out-Null
 
 $cfg = (Get-Content (Join-Path $testbed 'wipely.wsb') -Raw).Replace('{{BUILD}}', $build).Replace('{{TESTBED}}', $testbed).Replace('{{RESULTS}}', $results)
