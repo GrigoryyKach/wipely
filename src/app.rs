@@ -169,6 +169,8 @@ pub struct App {
     flow: Flow,
     batch: Option<Batch>,
     sessions: Vec<Manifest>,
+    /// Saved sessions the helper did not make (id -> why): shown, never restored or deleted.
+    untrusted: std::collections::HashMap<String, String>,
     log_lines: Vec<String>,
     q_open: Option<String>,
     q_sel: HashSet<(String, u32)>,
@@ -244,6 +246,7 @@ impl App {
             flow: Flow::None,
             batch: None,
             sessions: Vec::new(),
+            untrusted: std::collections::HashMap::new(),
             log_lines: Vec::new(),
             q_open: None,
             q_sel: HashSet::new(),
@@ -318,7 +321,9 @@ impl App {
             self.log_lines = demo::log_lines();
             return;
         }
-        self.sessions = quarantine::list_sessions().into_iter().map(|s| s.manifest).collect();
+        let listed = quarantine::list_sessions();
+        self.untrusted = listed.iter().filter_map(|s| s.untrusted.as_ref().map(|w| (s.manifest.id.clone(), w.clone()))).collect();
+        self.sessions = listed.into_iter().map(|s| s.manifest).collect();
         self.log_lines = wipely::log::tail(300);
     }
 
@@ -420,7 +425,7 @@ impl App {
                 }
                 Msg::Restored(res) => self.on_restored(ctx, res),
                 Msg::Deleted(res) => {
-                    self.q_msg = res.err();
+                    self.q_msg = res.err().map(|e| wipely::msg::tr(&e, self.lang.code()));
                     self.refresh_quarantine();
                 }
             }
@@ -525,7 +530,7 @@ impl App {
             Err(e) => {
                 let s = self.s();
                 self.batch = None;
-                self.flow = Flow::Summary(Summary { moved: 0, failed: vec![s.err_helper.replace("{e}", &e)], reboot: false, restore: String::new(), dry: false, sessions: vec![], undone: None, working: false });
+                self.flow = Flow::Summary(Summary { moved: 0, failed: vec![s.err_helper.replace("{e}", &wipely::msg::tr(&e, self.lang.code()))], reboot: false, restore: String::new(), dry: false, sessions: vec![], undone: None, working: false });
             }
         }
     }
@@ -615,7 +620,7 @@ impl App {
                 if let Flow::Summary(s) = &mut self.flow {
                     s.working = false;
                 }
-                self.q_msg = Some(e);
+                self.q_msg = Some(wipely::msg::tr(&e, self.lang.code()));
             }
         }
         self.refresh_quarantine();
@@ -1829,6 +1834,8 @@ impl App {
         let mut restore: Option<(String, Option<Vec<u32>>)> = None;
         let mut del: Option<String> = None;
         let mut open: Option<Option<String>> = None;
+        let untrusted = self.untrusted.clone();
+        let lang_code = self.lang.code();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if self.sessions.is_empty() {
                 theme::hint(ui, s.q_empty, p);
@@ -1844,15 +1851,23 @@ impl App {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let size: u64 = m.items.iter().map(|i| i.size).sum();
                             theme::meta(ui, &format!("{} · {} · {}", wipely::util::format_local(m.created), s.q_items.replace("{n}", &m.items.len().to_string()), human_size(size)), p);
+                            if untrusted.contains_key(&m.id) {
+                                ui.label(RichText::new(s.q_untrusted).font(theme::medium(12.5)).color(p.warning));
+                            }
                         });
                     });
                     if is_open {
                         ui.add_space(8.0);
+                        let distrust = untrusted.get(&m.id);
+                        if let Some(why) = distrust {
+                            ui.add(egui::Label::new(RichText::new(s.q_untrusted_note.replace("{reason}", &wipely::msg::tr(why, lang_code))).font(theme::reg(13.0)).color(p.warning)).wrap());
+                            ui.add_space(6.0);
+                        }
                         for it in &m.items {
                             ui.horizontal(|ui| {
                                 let key = (m.id.clone(), it.id);
                                 let mut on = self.q_sel.contains(&key);
-                                let can = it.status != Status::Restored;
+                                let can = it.status != Status::Restored && distrust.is_none();
                                 if checkbox(ui, on, can, p).clicked() && can {
                                     on = !on;
                                     if on {
@@ -1876,7 +1891,7 @@ impl App {
                             theme::hint(ui, s.q_nothing, p);
                         }
                         ui.horizontal(|ui| {
-                            if m.items.is_empty() {
+                            if m.items.is_empty() || distrust.is_some() {
                                 return;
                             }
                             if theme::button(ui, s.restore_all, Btn::Secondary, p).clicked() {
@@ -1934,7 +1949,7 @@ impl App {
             });
             if let Some(a) = ans {
                 if a {
-                    let ids: Vec<String> = if empty { self.sessions.iter().map(|m| m.id.clone()).collect() } else { vec![self.q_confirm_del.clone().unwrap()] };
+                    let ids: Vec<String> = if empty { self.sessions.iter().filter(|m| !self.untrusted.contains_key(&m.id)).map(|m| m.id.clone()).collect() } else { vec![self.q_confirm_del.clone().unwrap()] };
                     self.delete_async(ctx, ids);
                 }
                 self.q_confirm_del = None;

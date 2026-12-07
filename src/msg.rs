@@ -11,6 +11,25 @@ use std::sync::Mutex;
 
 /// (English template, Russian, Ukrainian)
 pub const TABLE: &[(&str, &str, &str)] = &[
+    // ── the folders of Wipely's own data, and saved sessions that cannot be trusted ──
+    (r#"Wipely's data folder {} is not safe to use ({~}); nothing was changed. Fix or remove it as an administrator, then try again"#, r#"Папка данных Wipely {} небезопасна ({~}); ничего не изменено. Исправьте или удалите её от имени администратора и повторите"#, r#"Тека даних Wipely {} небезпечна ({~}); нічого не змінено. Виправте або видаліть її від імені адміністратора й повторіть"#),
+    (r#"it is a link, which is never followed"#, "это ссылка, а по ссылкам Wipely не идёт", "це посилання, а за посиланнями Wipely не йде"),
+    (r#"it is not a folder"#, "это не папка", "це не тека"),
+    (r#"it is not a file"#, "это не файл", "це не файл"),
+    (r#"it has several hard links"#, "у него несколько жёстких ссылок", "він має кілька жорстких посилань"),
+    (r#"it is somewhere else than expected"#, "он находится не там, где должен", "він розташований не там, де має"),
+    (r#"it cannot be opened (error {})"#, "его не удаётся открыть (ошибка {})", "його не вдається відкрити (помилка {})"),
+    (r#"its permissions could not be set (error {})"#, "не удалось задать его права (ошибка {})", "не вдалося задати його права (помилка {})"),
+    (r#"it cannot be found"#, "его не удаётся найти", "його не вдається знайти"),
+    (r#"it cannot be created: {}"#, "его не удаётся создать: {}", "його не вдається створити: {}"),
+    (r#"the folder above it does not exist"#, "папки выше нет", "теки вище немає"),
+    (r#"its manifest cannot be read"#, "его манифест не читается", "його маніфест не читається"),
+    (r#"its folder name does not match its manifest"#, "имя папки не совпадает с манифестом", "назва теки не збігається з маніфестом"),
+    (r#"it could not be secured: {}"#, "его не удалось защитить: {}", "його не вдалося захистити: {}"),
+    (r#"it was not made by the Wipely helper: its owner cannot be read"#, "он создан не помощником Wipely: владельца не удаётся прочитать", "його створено не помічником Wipely: власника не вдається прочитати"),
+    (r#"it was not made by the Wipely helper: its folder is owned by {}"#, "он создан не помощником Wipely: владелец папки — {}", "його створено не помічником Wipely: власник теки — {}"),
+    (r#"it was not made by the Wipely helper: its manifest is owned by {}"#, "он создан не помощником Wipely: владелец манифеста — {}", "його створено не помічником Wipely: власник маніфесту — {}"),
+    (r#"this saved session is not trusted ({~}); it was not restored and not deleted"#, "этому сохранённому сеансу нельзя доверять ({~}); он не восстановлен и не удалён", "цьому збереженому сеансу не можна довіряти ({~}); його не відновлено й не видалено"),
     // ── scan: reasons of the leftover scanner ──
     (r#"the program's install folder"#, "папка установки программы", "тека встановлення програми"),
     (r#"the publisher's folder"#, "папка издателя", "тека видавця"),

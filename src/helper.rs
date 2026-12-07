@@ -16,7 +16,17 @@ fn main() {
     };
     wipely::log::set_role("helper");
     wipely::paths::init_protection();
-    wipely::log::info("helper started");
+    // Before anything is written under ProgramData (the log included): make the folders safe, or find out that they
+    // cannot be. A helper that cannot secure them still answers, and refuses every request that needs them.
+    match wipely::secure::prepare() {
+        Ok(p) => {
+            wipely::log::info(&format!("helper started; {} saved session(s) secured", p.secured));
+            for (id, why) in p.rejected {
+                wipely::log::warn(&format!("saved session {} is not trusted and was left as it is ({})", id, why));
+            }
+        }
+        Err(e) => wipely::log::error(&format!("helper started; its data folders are not safe: {}", e)),
+    }
     let r = wipely::ipc::serve(&pipe, &token, parent, &sid);
     if let Err(e) = r {
         wipely::log::error(&format!("helper stopped: {}", e));

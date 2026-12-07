@@ -19,6 +19,7 @@ pub mod safefs;
 pub mod regfile;
 pub mod registry;
 pub mod scan;
+pub mod secure;
 pub mod scenario;
 pub mod track_ipc;
 pub mod tracker;

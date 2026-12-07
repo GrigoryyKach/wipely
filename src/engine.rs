@@ -195,16 +195,46 @@ fn saved_frequency_path() -> PathBuf {
     crate::paths::data_dir().join("restore-frequency.json")
 }
 
+/// The longest a legitimate saved value can be: a year, in minutes.
+const MAX_SAVED_FREQUENCY: u32 = 525_600;
+
+/// A saved record is used only when its value makes sense: a value that did not exist was recorded as 0.
+fn frequency_record_valid(r: &SavedFrequency) -> bool {
+    r.value <= MAX_SAVED_FREQUENCY && (r.existed || r.value == 0)
+}
+
+/// The saved record, when the file is the helper's own (owned by Administrators or SYSTEM, not a link) and its value is
+/// valid. Anything else is ignored.
+fn load_saved_frequency(saved: &Path) -> Option<SavedFrequency> {
+    match crate::secure::read_trusted_file(saved, 4096) {
+        Ok(Some(t)) => match serde_json::from_str::<SavedFrequency>(&t) {
+            Ok(r) if frequency_record_valid(&r) => Some(r),
+            _ => {
+                log::warn("the saved restore-point frequency record has an invalid value and was ignored");
+                None
+            }
+        },
+        Ok(None) => None,
+        Err(why) => {
+            log::warn(&format!("the saved restore-point frequency record was ignored ({})", why));
+            None
+        }
+    }
+}
+
 /// The opt-in setting "Allow more than one restore point per day". Only ever called on the user's action.
 /// On: remembers the old value (or that there was none) and sets the Windows value to 0. Off: puts it back.
 pub fn set_multi_restore(enable: bool) -> Result<String, String> {
     let saved = saved_frequency_path();
     if enable {
-        if !saved.exists() {
+        if load_saved_frequency(&saved).is_none() {
             let cur = read_frequency();
             let rec = SavedFrequency { existed: cur.is_some(), value: cur.unwrap_or(0) };
             std::fs::create_dir_all(crate::paths::data_dir()).map_err(|e| e.to_string())?;
-            std::fs::write(&saved, serde_json::to_string(&rec).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            // An ignored file (not ours, or not valid) is replaced; the new one is created, never opened through a link.
+            let _ = std::fs::remove_file(&saved);
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&saved).map_err(|e| e.to_string())?;
+            std::io::Write::write_all(&mut f, serde_json::to_string(&rec).map_err(|e| e.to_string())?.as_bytes()).map_err(|e| e.to_string())?;
         }
         let k = Key::create(Hive::Hklm, FREQ_KEY).ok_or("cannot open the System Restore key")?;
         if !k.set(FREQ_VALUE, &Value::dword(0)) {
@@ -213,7 +243,7 @@ pub fn set_multi_restore(enable: bool) -> Result<String, String> {
         log::info("set SystemRestorePointCreationFrequency = 0 (user opted in)");
         Ok("on".into())
     } else {
-        let rec: Option<SavedFrequency> = std::fs::read_to_string(&saved).ok().and_then(|t| serde_json::from_str(&t).ok());
+        let rec = load_saved_frequency(&saved);
         if let Some(rec) = rec {
             let k = Key::create(Hive::Hklm, FREQ_KEY).ok_or("cannot open the System Restore key")?;
             let ok = if rec.existed { k.set(FREQ_VALUE, &Value::dword(rec.value)) } else { k.delete_value(FREQ_VALUE) || k.get(FREQ_VALUE).is_none() };
@@ -814,5 +844,25 @@ mod tests {
         let r = remove_items(&mut s, &specs, false);
         assert!(r.iter().all(|x| !x.ok), "{:?}", r);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_saved_frequency_record_is_used_only_when_its_value_is_valid() {
+        assert!(frequency_record_valid(&SavedFrequency { existed: true, value: 1440 }));
+        assert!(frequency_record_valid(&SavedFrequency { existed: false, value: 0 }));
+        assert!(!frequency_record_valid(&SavedFrequency { existed: true, value: 4_000_000_000 }), "a huge value");
+        assert!(!frequency_record_valid(&SavedFrequency { existed: false, value: 60 }), "a value that did not exist cannot be 60");
+        let d = std::env::temp_dir().join(format!("wipely-freq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("restore-frequency.json");
+        assert!(load_saved_frequency(&f).is_none(), "no file");
+        std::fs::write(&f, r#"{"existed":true,"value":1440}"#).unwrap();
+        assert_eq!(load_saved_frequency(&f).map(|r| r.value), Some(1440));
+        std::fs::write(&f, r#"{"existed":true,"value":4000000000}"#).unwrap();
+        assert!(load_saved_frequency(&f).is_none(), "an invalid value is ignored");
+        std::fs::write(&f, "not json").unwrap();
+        assert!(load_saved_frequency(&f).is_none());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

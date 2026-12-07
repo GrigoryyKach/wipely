@@ -95,12 +95,12 @@ pub fn join_expected(base: &str, rel: &str) -> String {
     }
 }
 
-fn open(p: &Path, access: u32, share: u32, dir: bool) -> std::io::Result<File> {
+pub(crate) fn open(p: &Path, access: u32, share: u32, dir: bool) -> std::io::Result<File> {
     std::fs::OpenOptions::new().access_mode(access).share_mode(share).custom_flags(OPEN_REPARSE_POINT | if dir { BACKUP_SEMANTICS } else { 0 }).open(p)
 }
 
 /// The open object must not be a link, must be of the expected sort and must be exactly where it was expected.
-fn verify(f: &File, expected: &str, want_dir: bool) -> Result<(), FsErr> {
+pub(crate) fn verify(f: &File, expected: &str, want_dir: bool) -> Result<(), FsErr> {
     let md = f.metadata()?;
     let a = md.file_attributes();
     if a & REPARSE != 0 {
@@ -353,13 +353,13 @@ pub fn ensure_dirs_checked(path: &Path, expected: &str) -> Result<(), FsErr> {
 
 // ───────────────────────── who can change a path ─────────────────────────
 
-const ADMIN_SIDS: &[&str] = &["S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"];
+pub(crate) const ADMIN_SIDS: &[&str] = &["S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"];
 const GENERIC_ALL_: u32 = 0x1000_0000;
 const GENERIC_WRITE_: u32 = 0x4000_0000;
 const WRITE_OWNER: u32 = 0x0008_0000;
 const FILE_DELETE_CHILD: u32 = 0x40;
 
-fn sid_string(sid: *mut core::ffi::c_void) -> String {
+pub(crate) fn sid_string(sid: *mut core::ffi::c_void) -> String {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
     unsafe {

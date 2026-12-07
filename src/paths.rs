@@ -16,8 +16,14 @@ pub fn quarantine_dir() -> PathBuf {
     data_dir().join("Quarantine")
 }
 
+/// The helper's log folder, `%ProgramData%\Wipely\Logs`. Only the elevated helper writes here.
 pub fn logs_dir() -> PathBuf {
     data_dir().join("Logs")
+}
+
+/// The window's own log folder, `%APPDATA%\Wipely\Logs`. The unelevated window never writes under ProgramData.
+pub fn user_logs_dir() -> PathBuf {
+    config_dir().join("Logs")
 }
 
 /// The per-user settings folder, `%APPDATA%\Wipely`.
@@ -45,5 +51,6 @@ pub fn test_init() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| unsafe {
         std::env::set_var("WIPELY_DATA_DIR", std::env::temp_dir().join(format!("wipely-test-data-{}", std::process::id())));
+        std::env::set_var("WIPELY_CONFIG_DIR", std::env::temp_dir().join(format!("wipely-test-config-{}", std::process::id())));
     });
 }

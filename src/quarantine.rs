@@ -70,6 +70,9 @@ pub struct Manifest {
 pub struct Session {
     pub dir: PathBuf,
     pub manifest: Manifest,
+    /// Why this session must not be used (it was not made by the elevated helper, or it could not be secured). Such a
+    /// session is shown as untrusted and is neither restored nor deleted.
+    pub untrusted: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -161,23 +164,51 @@ pub fn new_session_id() -> String {
 impl Session {
     pub fn create(program: &str) -> std::io::Result<Session> {
         let id = new_session_id();
-        ensure_roots()?;
+        crate::secure::ensure_roots().map_err(std::io::Error::other)?;
         let dir = crate::paths::quarantine_dir().join(&id);
         std::fs::create_dir_all(&dir)?;
-        let s = Session { dir, manifest: Manifest { version: 1, id, created: now_secs(), program: program.to_string(), restore_point: String::new(), reboot_needed: false, items: Vec::new() } };
+        let s = Session { dir, manifest: Manifest { version: 1, id, created: now_secs(), program: program.to_string(), restore_point: String::new(), reboot_needed: false, items: Vec::new() }, untrusted: None };
         s.save()?;
         Ok(s)
     }
 
     /// A session that exists only in memory, for dry runs: nothing is written to disk.
     pub fn dry(program: &str) -> Session {
-        Session { dir: PathBuf::from("dry-run"), manifest: Manifest { version: 1, id: "dry-run".into(), created: now_secs(), program: program.to_string(), restore_point: String::new(), reboot_needed: false, items: Vec::new() } }
+        Session { dir: PathBuf::from("dry-run"), manifest: Manifest { version: 1, id: "dry-run".into(), created: now_secs(), program: program.to_string(), restore_point: String::new(), reboot_needed: false, items: Vec::new() }, untrusted: None }
     }
 
+    /// A session that may be used: refused when it is not trusted (see `secure`).
     pub fn open(dir: &Path) -> Result<Session, String> {
-        let t = std::fs::read_to_string(dir.join("manifest.json")).map_err(|e| e.to_string())?;
-        let manifest: Manifest = serde_json::from_str(&t).map_err(|e| e.to_string())?;
-        Ok(Session { dir: dir.to_path_buf(), manifest })
+        Self::open_with(dir, crate::secure::enforce(), &crate::secure::owner_trusted)
+    }
+
+    pub fn open_with(dir: &Path, enforced: bool, ok: &dyn Fn(&str) -> bool) -> Result<Session, String> {
+        let s = Self::peek_with(dir, enforced, ok)?;
+        match s.untrusted {
+            Some(why) => Err(untrusted_message(&why)),
+            None => Ok(s),
+        }
+    }
+
+    /// Reads a session and says whether it is trusted, without refusing: the folder and `manifest.json` are opened
+    /// without following links and must be owned by Administrators or SYSTEM, and the folder must carry the session's
+    /// own id. Nothing is changed.
+    pub fn peek(dir: &Path) -> Result<Session, String> {
+        Self::peek_with(dir, crate::secure::enforce(), &crate::secure::owner_trusted)
+    }
+
+    pub fn peek_with(dir: &Path, enforced: bool, ok: &dyn Fn(&str) -> bool) -> Result<Session, String> {
+        let (text, mut untrusted) = if enforced { crate::secure::read_manifest_with(dir, ok)? } else { crate::secure::read_manifest(dir)? };
+        let manifest: Manifest = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        if untrusted.is_none() && enforced {
+            if manifest.id != name {
+                untrusted = Some("its folder name does not match its manifest".into());
+            } else if let Some(why) = crate::secure::bad_session(&name) {
+                untrusted = Some(format!("it could not be secured: {}", why));
+            }
+        }
+        Ok(Session { dir: dir.to_path_buf(), manifest, untrusted })
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -553,33 +584,9 @@ fn merge_tree(from: &Path, to: &Path, expected: &str) -> Result<(), RestoreError
     Ok(())
 }
 
-/// The folders that hold the quarantine. When the helper has to create them they get the same permissions as the
-/// tracked-install records (Administrators and SYSTEM full control, users read only), so no ordinary user can own or
-/// replace them. A folder that already exists (made by an earlier version) is left as it is, but a link there is
-/// refused and unexpected permissions are logged. Not applied when `WIPELY_DATA_DIR` moves the data (tests).
-fn ensure_roots() -> std::io::Result<()> {
-    if std::env::var_os("WIPELY_DATA_DIR").is_some() {
-        return std::fs::create_dir_all(crate::paths::quarantine_dir());
-    }
-    for p in [crate::paths::data_dir(), crate::paths::quarantine_dir()] {
-        match std::fs::symlink_metadata(&p) {
-            Ok(m) => {
-                if !m.is_dir() || is_reparse(&p) {
-                    return Err(std::io::Error::other(format!("{} is a link or not a folder", p.display())));
-                }
-                if let Some(sddl) = get_sddl(&p) {
-                    if let Err(e) = crate::tracking::acl_sddl_ok(&sddl, true) {
-                        crate::log::warn(&format!("{} has unexpected permissions ({})", p.display(), e));
-                    }
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                crate::tracking::create_secure_dir(&p).map_err(std::io::Error::other)?;
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(())
+/// The text a refusal about an untrusted session carries.
+pub fn untrusted_message(why: &str) -> String {
+    format!("this saved session is not trusted ({}); it was not restored and not deleted", why)
 }
 
 // ───────────────────────── sessions on disk ─────────────────────────
@@ -588,8 +595,8 @@ pub fn list_sessions() -> Vec<Session> {
     let mut out = Vec::new();
     if let Ok(rd) = std::fs::read_dir(crate::paths::quarantine_dir()) {
         for e in rd.flatten() {
-            if e.path().is_dir() {
-                if let Ok(s) = Session::open(&e.path()) {
+            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                if let Ok(s) = Session::peek(&e.path()) {
                     out.push(s);
                 }
             }
@@ -604,11 +611,28 @@ pub fn delete_session(id: &str) -> Result<(), String> {
     if id.is_empty() || id.contains(['\\', '/', '.']) {
         return Err("bad session id".into());
     }
-    let dir = crate::paths::quarantine_dir().join(id);
+    delete_dir(&crate::paths::quarantine_dir().join(id), crate::secure::enforce(), &crate::secure::owner_trusted)
+}
+
+/// Deletes a session folder, unless the session is not trusted or cannot even be read as a session folder.
+fn delete_dir(dir: &Path, enforced: bool, ok: &dyn Fn(&str) -> bool) -> Result<(), String> {
     if !dir.join("manifest.json").exists() {
         return Err("no such session".into());
     }
-    std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())
+    match Session::peek_with(dir, enforced, ok) {
+        Ok(s) => {
+            if let Some(why) = s.untrusted {
+                return Err(untrusted_message(&why));
+            }
+        }
+        // An unreadable manifest of a folder that is the helper's own is still deleted, as before; one that cannot be
+        // trusted is not.
+        Err(_) => match if enforced { crate::secure::read_manifest_with(dir, ok) } else { crate::secure::read_manifest(dir) } {
+            Ok((_, None)) => {}
+            Ok((_, Some(why))) | Err(why) => return Err(untrusted_message(&why)),
+        },
+    }
+    std::fs::remove_dir_all(dir).map_err(|e| e.to_string())
 }
 
 pub fn quarantine_size() -> u64 {
@@ -1164,5 +1188,62 @@ mod tests {
         safefs::write_checked(&src, &a, &exp).unwrap();
         assert_eq!(std::fs::read(&a).unwrap(), b"saved copy");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A session folder with a manifest, made by the account running the test.
+    fn session_dir(tag: &str, id: &str, manifest_id: &str) -> PathBuf {
+        let d = temp_root(tag).join(id);
+        std::fs::create_dir_all(&d).unwrap();
+        let m = Manifest { version: 1, id: manifest_id.into(), created: 5, program: "P".into(), restore_point: String::new(), reboot_needed: false, items: vec![] };
+        std::fs::write(d.join("manifest.json"), serde_json::to_string(&m).unwrap()).unwrap();
+        d
+    }
+
+    fn me(dir: &Path) -> String {
+        crate::secure::owner_of(&std::fs::File::open(dir.join("manifest.json")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_session_the_helper_did_not_make_is_untrusted_and_cannot_be_opened_or_deleted() {
+        let d = session_dir("untrusted", "20260101-000000-aaaa", "20260101-000000-aaaa");
+        let mine = me(&d);
+        // The owner counts: the session is trusted, opens, and can be deleted.
+        let trusting = |s: &str| s == mine;
+        let s = Session::peek_with(&d, true, &trusting).unwrap();
+        assert!(s.untrusted.is_none());
+        assert!(Session::open_with(&d, true, &trusting).is_ok());
+        // The owner does not count (a planted session): listed as untrusted, refused for restore, kept by delete.
+        let distrusting = |_: &str| false;
+        let s = Session::peek_with(&d, true, &distrusting).unwrap();
+        assert!(s.untrusted.as_deref().is_some_and(|w| w.contains("not made by the Wipely helper")), "{:?}", s.untrusted);
+        assert_eq!(s.manifest.id, "20260101-000000-aaaa", "it can still be shown");
+        let e = Session::open_with(&d, true, &distrusting).err().unwrap();
+        assert!(e.contains("not trusted") && e.contains("not restored and not deleted"), "{}", e);
+        let e = delete_dir(&d, true, &distrusting).unwrap_err();
+        assert!(e.contains("not trusted"), "{}", e);
+        assert!(d.join("manifest.json").exists(), "an untrusted session is never deleted");
+        // A trusted one is deleted.
+        assert!(delete_dir(&d, true, &trusting).is_ok());
+        assert!(!d.exists());
+    }
+
+    #[test]
+    fn a_session_whose_folder_name_is_not_its_own_id_is_untrusted() {
+        let d = session_dir("renamed", "20260101-000000-bbbb", "20260101-000000-cccc");
+        let mine = me(&d);
+        let s = Session::peek_with(&d, true, &|x: &str| x == mine).unwrap();
+        assert!(s.untrusted.as_deref().is_some_and(|w| w.contains("does not match")), "{:?}", s.untrusted);
+    }
+
+    #[test]
+    fn a_session_folder_that_is_a_junction_is_not_listed_as_a_session_and_not_deleted() {
+        let real = session_dir("junction", "20260101-000000-dddd", "20260101-000000-dddd");
+        let link = real.parent().unwrap().join("20260101-000000-eeee");
+        let ok = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&real).output().map(|o| o.status.success()).unwrap_or(false);
+        assert!(ok);
+        assert!(Session::peek_with(&link, true, &|_: &str| true).is_err());
+        assert!(delete_dir(&link, true, &|_: &str| true).is_err());
+        assert!(real.join("manifest.json").exists(), "what the link led to is untouched");
+        let _ = std::fs::remove_dir(&link);
     }
 }

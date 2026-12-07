@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 mod cleaner_sc;
+mod secure_sc;
 mod track_sc;
 
 const VENDOR: &str = "WipelyTestlab";
@@ -687,6 +688,7 @@ pub fn run_scenario(name: &str, report: &Path) -> i32 {
         "undo_restores" => sc_undo(),
         "locked_file" => sc_locked_file(),
         "planted_restore" => sc_planted_restore(),
+        "secure_root" => secure_sc::sc_secure_root(),
         "helper_ipc" => sc_helper_ipc(),
         "regfile_live" => sc_regfile_live(),
         "restore_point" => sc_restore_point(),

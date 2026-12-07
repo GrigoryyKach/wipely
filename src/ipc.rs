@@ -220,10 +220,37 @@ pub struct HelperState {
 }
 
 /// Executes one request. Used by the helper loop and by the in-process client.
+fn needs_data_folders(req: &Request) -> bool {
+    matches!(
+        req,
+        Request::SetMultiRestore { .. }
+            | Request::Quarantine { .. }
+            | Request::RestoreFromQuarantine { .. }
+            | Request::DeleteSession { .. }
+            | Request::TrackStart { .. }
+            | Request::TrackStatus { .. }
+            | Request::TrackFinish { .. }
+            | Request::TrackSave { .. }
+            | Request::TrackCancel { .. }
+            | Request::TrackResume { .. }
+            | Request::TrackList
+            | Request::TrackedScan { .. }
+            | Request::TrackedForget { .. }
+    )
+}
+
 pub fn handle(st: &mut HelperState, req: Request) -> Response {
     if let Err(e) = validate(&req) {
         crate::log::warn(&format!("rejected a request: {}", e));
         return Response::Err { message: e };
+    }
+    // Everything that reads or writes Wipely's own data under ProgramData first makes sure that data is in folders only
+    // administrators can change. A link or a folder that cannot be secured refuses the request, and nothing is touched.
+    if needs_data_folders(&req) {
+        if let Err(message) = crate::secure::ensure_roots() {
+            crate::log::error(&format!("refused: {}", message));
+            return Response::Err { message };
+        }
     }
     match req {
         Request::Hello { dirs, .. } => {
