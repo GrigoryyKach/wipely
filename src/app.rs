@@ -141,7 +141,7 @@ struct ShotDriver {
     done: Arc<std::sync::atomic::AtomicBool>,
 }
 
-const SHOT_STEPS: [&str; 12] = ["list", "setup", "review", "quarantine", "settings", "summary", "cleaner", "cleaner-confirm", "large", "tracked", "track-running", "track-review"];
+const SHOT_STEPS: [&str; 15] = ["intro-1", "intro-2", "intro-3", "list", "setup", "review", "quarantine", "settings", "summary", "cleaner", "cleaner-confirm", "large", "tracked", "track-running", "track-review"];
 
 pub struct App {
     cfg: Config,
@@ -179,6 +179,7 @@ pub struct App {
     dirty: Option<f64>,
     shot: Option<ShotDriver>,
     intro: bool,
+    intro_step: usize,
     cl: cleaner_ui::CleanerUi,
     track: tracked_ui::TrackUi,
 }
@@ -253,6 +254,7 @@ impl App {
             dirty,
             shot,
             intro,
+            intro_step: 0,
             cl: Default::default(),
             track: Default::default(),
         };
@@ -698,7 +700,14 @@ impl App {
             // Enter the screen of this step.
             let first = self.programs.first().cloned();
             match SHOT_STEPS[step] {
+                "intro-1" | "intro-2" | "intro-3" => {
+                    self.flow = Flow::None;
+                    self.page = Page::Uninstaller;
+                    self.intro = true;
+                    self.intro_step = SHOT_STEPS[step].as_bytes()[6] as usize - b'1' as usize;
+                }
                 "list" => {
+                    self.intro = false;
                     self.page = Page::Uninstaller;
                     self.current = self.programs.iter().find(|p| p.name == "Quartz Player").map(|p| p.id.clone());
                     self.checked.clear();
@@ -1529,21 +1538,51 @@ impl App {
         }
         let s = self.s();
         dim_layer(ctx);
+        const STEPS: usize = 3;
+        let step = self.intro_step.min(STEPS - 1);
+        let (head, text) = match step {
+            0 => (s.intro_s1_title, s.intro_s1_body),
+            1 => (s.intro_s2_title, s.intro_s2_body),
+            _ => (s.intro_s3_title, s.intro_s3_body),
+        };
         let mut close = false;
+        let mut go: i32 = 0;
         dialog(ctx, p, "intro", 460.0, |ui| {
-            title(ui, s.intro_title, p);
+            ui.label(RichText::new(s.intro_step.replace("{n}", &(step + 1).to_string()).replace("{m}", &STEPS.to_string())).font(theme::reg(12.0)).color(p.muted));
+            ui.add_space(4.0);
+            title(ui, head, p);
             ui.add_space(10.0);
-            for t in [s.restore_hint, s.admin_note, s.s_dry_hint] {
-                body(ui, t, p);
-                ui.add_space(6.0);
-            }
-            ui.add_space(8.0);
-            if theme::button(ui, s.start, Btn::Primary, p).clicked() {
-                close = true;
-            }
+            ui.allocate_ui(vec2(460.0, 96.0), |ui| body(ui, text, p));
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                for i in 0..STEPS {
+                    let (r, _) = ui.allocate_exact_size(vec2(18.0, 8.0), Sense::hover());
+                    let c = if i == step { p.accent } else { p.line_hi };
+                    ui.painter().rect_filled(egui::Rect::from_center_size(r.center(), vec2(if i == step { 16.0 } else { 8.0 }, 6.0)), 3.0, c);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if step + 1 == STEPS {
+                        if theme::button(ui, s.start, Btn::Primary, p).clicked() {
+                            close = true;
+                        }
+                    } else if theme::button(ui, s.intro_next, Btn::Primary, p).clicked() {
+                        go = 1;
+                    }
+                    if step > 0 && theme::button(ui, s.intro_back, Btn::Quiet, p).clicked() {
+                        go = -1;
+                    }
+                    if step + 1 < STEPS && theme::button(ui, s.skip, Btn::Quiet, p).clicked() {
+                        close = true;
+                    }
+                });
+            });
         });
+        if go != 0 {
+            self.intro_step = (step as i32 + go).clamp(0, STEPS as i32 - 1) as usize;
+        }
         if close {
             self.intro = false;
+            self.intro_step = 0;
             self.cfg.first_run_done = true;
             self.touch(ctx);
         }
