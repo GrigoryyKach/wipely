@@ -702,7 +702,7 @@ fn restore_service(s: &mut Session, idx: usize) -> Result<(), RestoreError> {
     // Put back the rest of the key (parameters, failure actions, description) over the fresh one.
     if let Some(p) = s.payload_path(&item) {
         if let Ok(b) = std::fs::read(p) {
-            let _ = crate::regfile::import_text(&crate::regfile::text_from_bytes(&b));
+            let _ = crate::regfile::import_text_under(&crate::regfile::text_from_bytes(&b), &format!("HKLM\\SYSTEM\\CurrentControlSet\\Services\\{}", cfg.name));
         }
     }
     s.set_status(idx, Status::Restored, "");

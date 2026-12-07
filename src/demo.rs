@@ -88,7 +88,7 @@ pub fn review_items() -> Vec<Item> {
 }
 
 pub fn sessions() -> Vec<Manifest> {
-    let q = |id: u32, kind: Kind, orig: &str, size: u64, status: Status| QItem { id, kind, original: orig.into(), value: None, payload: Some(format!("files\\{}", id)), size, sha256: "0".into(), attributes: 16, sddl: None, files: vec![FileEntry { rel: "a".into(), size, sha256: "0".into() }], status, note: String::new(), locked_by: vec![], extra: None };
+    let q = |id: u32, kind: Kind, orig: &str, size: u64, status: Status| QItem { id, kind, original: orig.into(), value: None, payload: Some(format!("files\\{}", id)), size, sha256: "0".into(), attributes: 16, sddl: None, files: vec![FileEntry { rel: "a".into(), size, sha256: "0".into() }], status, note: String::new(), locked_by: vec![], extra: None, resolved: None };
     vec![
         Manifest {
             version: 1,

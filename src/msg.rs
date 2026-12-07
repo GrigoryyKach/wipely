@@ -90,6 +90,21 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     (r#"scheduled task created by the installer"#, "задача планировщика создана установщиком", "завдання планувальника створено інсталятором"),
     (r#"driver installed by the installer"#, "драйвер установлен установщиком", "драйвер встановлено інсталятором"),
     (r#"protected: {~}"#, "защищено: {~}", "захищено: {~}"),
+    (r#"a link is in the path (it leads to {}); nothing was moved"#, "по пути есть ссылка (она ведёт в {}); ничего не перемещено", "на шляху є посилання (воно веде до {}); нічого не переміщено"),
+    (r#"the original folder is not where it was ({~}); the saved copy was kept"#, "исходная папка не там, где была ({~}); сохранённая копия оставлена", "початкова тека не там, де була ({~}); збережену копію залишено"),
+    (r#"the original location is recorded under a link; it is not restored automatically"#, "исходное место записано через ссылку; автоматически оно не восстанавливается", "початкове місце записано через посилання; автоматично його не відновлюють"),
+    (r#"a link is in the way at the original location"#, "на исходном месте стоит ссылка", "на початковому місці стоїть посилання"),
+    (r#"the saved copy is outside the session folder"#, "сохранённая копия находится вне папки сеанса", "збережена копія розташована поза текою сеансу"),
+    (r#"it is somewhere else than expected (a link in the path was changed)"#, "он не там, где ожидалось (ссылка в пути изменилась)", "він не там, де очікувалося (посилання на шляху змінилося)"),
+    (r#"it changed from a file to a folder or back"#, "файл стал папкой или наоборот", "файл став текою або навпаки"),
+    (r#"cannot resolve where it is"#, "не удалось определить, где он находится", "не вдалося визначити, де він розташований"),
+    (r#"the folder is not where it was when the item was saved"#, "папка не там, где была при сохранении элемента", "тека не там, де була під час збереження елемента"),
+    (r#"the existing file has more than one hard link"#, "у существующего файла больше одной жёсткой ссылки", "в наявного файла більше однієї жорсткої посилання"),
+    (r#"{} file(s) could not be copied and stayed in place: {}"#, "{} файл(ов) не удалось скопировать, они остались на месте: {}", "{} файл(ів) не вдалося скопіювати, вони залишилися на місці: {}"),
+    (r#"{} file(s) are in use and stayed in place: {}. Close the program and try again"#, "{} файл(ов) используется, они остались на месте: {}. Закройте программу и повторите", "{} файл(ів) використовується, вони залишилися на місці: {}. Закрийте програму й повторіть"),
+    (r#"some files are in use; they will be removed at the next restart"#, "часть файлов используется; они будут удалены при следующей перезагрузке", "частину файлів використовується; їх буде видалено під час наступного перезавантаження"),
+    (r#"{~} (in use by {})"#, "{~} (используется: {})", "{~} (використовується: {})"),
+    (r#"{~}; {~}"#, "{~}; {~}", "{~}; {~}"),
     (r#"it is a link; links are never followed or removed"#, "это ссылка; по ссылкам не переходят и их не удаляют", "це посилання; за посиланнями не переходять і їх не видаляють"),
     (r#"it existed before the install, so it is kept"#, "оно существовало до установки, поэтому остаётся", "воно існувало до встановлення, тому залишається"),
     (r#"it is not what the install created"#, "это не то, что создала установка", "це не те, що створило встановлення"),
@@ -481,5 +496,14 @@ mod tests {
         check("tracker.rs scan", include_str!("tracker.rs"), &["(Confidence::High, \"", "(Confidence::Medium, \""], false);
         assert!(checked > 120, "the test looked at {} texts only", checked);
         assert!(missing.is_empty(), "no translation for:\n{}", missing.join("\n"));
+    }
+
+    #[test]
+    fn quarantine_notes_are_translated() {
+        let n = "2 file(s) are in use and stayed in place: a.dll, b.dll. Close the program and try again (in use by Foo.exe)";
+        let r = tr(n, "ru");
+        assert!(r.contains("Закройте программу") && r.contains("Foo.exe") && !r.contains("stayed"), "{}", r);
+        let m = "the original folder is not where it was (it is a link; links are never followed or removed); the saved copy was kept";
+        assert!(!tr(m, "uk").contains("saved copy"), "{}", tr(m, "uk"));
     }
 }

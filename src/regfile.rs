@@ -262,6 +262,38 @@ pub fn import_text(text: &str) -> Result<usize, String> {
     Ok(dumps.len())
 }
 
+/// Imports a saved `.reg` text after checking every key and value in it against the protection list, so a saved file
+/// that was altered, or that came from a stricter or older rule set, cannot write into a protected area.
+pub fn import_text_checked(text: &str) -> Result<usize, String> {
+    let dumps = parse(text)?;
+    for d in &dumps {
+        crate::protect::check_key(&d.path).map_err(|e| format!("protected: {}", e))?;
+        for (name, _) in &d.values {
+            crate::protect::check_value(&d.path, name).map_err(|e| format!("protected: {}", e))?;
+        }
+    }
+    for d in &dumps {
+        apply(d)?;
+    }
+    Ok(dumps.len())
+}
+
+/// Like `import_text`, but every key must be `prefix` or below it (a service's own key).
+pub fn import_text_under(text: &str, prefix: &str) -> Result<usize, String> {
+    let dumps = parse(text)?;
+    let p = prefix.trim_end_matches('\\').to_lowercase();
+    for d in &dumps {
+        let k = d.path.to_lowercase();
+        if k != p && !k.starts_with(&format!("{}\\", p)) {
+            return Err("the saved file holds a key outside the service's own key".into());
+        }
+    }
+    for d in &dumps {
+        apply(d)?;
+    }
+    Ok(dumps.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,5 +361,14 @@ mod tests {
         assert_eq!(p.len(), 2);
         assert_eq!(p[1].path, "HKLM\\B");
         assert_eq!(p[0].values, a.values);
+    }
+
+    #[test]
+    fn saved_files_cannot_reach_protected_or_foreign_keys() {
+        // Both refuse before anything is written to the registry.
+        let bad = "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion]\r\n\"X\"=\"1\"\r\n";
+        assert!(import_text_checked(bad).is_err());
+        let other = "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\OtherSvc]\r\n\"X\"=\"1\"\r\n";
+        assert!(import_text_under(other, "HKLM\\SYSTEM\\CurrentControlSet\\Services\\MySvc").is_err());
     }
 }

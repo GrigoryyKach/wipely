@@ -255,7 +255,7 @@ pub(super) fn sc_cleaner_all() -> Report {
     r.finish()
 }
 
-fn mklink(link: &Path, target: &Path) -> bool {
+pub(super) fn mklink(link: &Path, target: &Path) -> bool {
     if let Some(d) = link.parent() {
         let _ = std::fs::create_dir_all(d);
     }

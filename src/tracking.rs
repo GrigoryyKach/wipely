@@ -395,7 +395,7 @@ fn read_only_rights(r: &str) -> bool {
 /// Folder SDDL used when the helper creates the folder: Administrators and SYSTEM full control, Users read only.
 const FOLDER_SDDL: &str = "D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;GRGX;;;BU)";
 
-fn create_secure_dir(p: &Path) -> Result<(), String> {
+pub(crate) fn create_secure_dir(p: &Path) -> Result<(), String> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;

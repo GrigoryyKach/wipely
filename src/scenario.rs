@@ -396,36 +396,125 @@ fn sc_undo() -> Report {
     r.finish()
 }
 
-fn sc_locked_file() -> Report {
+fn pending_rename_has(needle: &str) -> bool {
+    let pend = Key::open(Hive::Hklm, "SYSTEM\\CurrentControlSet\\Control\\Session Manager").and_then(|k| k.get("PendingFileRenameOperations")).and_then(|v| v.as_multi()).unwrap_or_default();
+    pend.iter().any(|p| p.to_lowercase().contains(needle))
+}
+
+fn quarantine_locked(r: &mut Report, root: &Path, label: &str) -> Option<(crate::quarantine::Session, Vec<engine::ItemResult>, bool, PathBuf)> {
     use std::os::windows::fs::OpenOptionsExt;
-    let mut r = Report::new("locked_file");
-    let root = PathBuf::from(env("SystemDrive")).join("\\").join("WipelyLockTest");
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(root);
     let dir = root.join("Locked Tool");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("free.dat"), b"free").unwrap();
     std::fs::write(dir.join("held.dat"), b"held content").unwrap();
     // Hold the file open for reading by others but without delete sharing: it cannot be moved or deleted.
-    let _held = std::fs::OpenOptions::new().read(true).share_mode(1).open(dir.join("held.dat")).unwrap();
+    let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(dir.join("held.dat")).unwrap();
     let c = Client::local();
     let spec = ItemSpec { kind: Kind::Dir, target: dir.to_string_lossy().to_string(), value: None };
     let resp = c.call(Request::Quarantine { program: "Locked Tool".into(), restore_point: String::new(), items: vec![spec], dry_run: false, tracked: None });
+    drop(held);
     match resp {
         Ok(Response::Quarantine { results, reboot_needed, session_id }) => {
-            r.check("the item was handled", results.iter().all(|i| i.ok), format!("{:?}", results.iter().map(|i| (i.status.clone(), i.note.clone())).collect::<Vec<_>>()));
-            r.check("a restart is needed", reboot_needed, "");
-            let s = crate::quarantine::Session::open(&crate::paths::quarantine_dir().join(&session_id)).ok();
-            let item = s.as_ref().and_then(|s| s.manifest.items.first().cloned());
-            r.check("the status says it is pending a restart", item.as_ref().is_some_and(|i| i.status == crate::quarantine::Status::PendingReboot), format!("{:?}", item.as_ref().map(|i| i.status)));
-            r.check("the copy in quarantine has the same hash", item.as_ref().is_some_and(|i| s.as_ref().and_then(|s| s.payload_path(i)).is_some_and(|p| crate::quarantine::hash_file(&p.join("held.dat")).ok().as_deref() == crate::quarantine::hash_file(&dir.join("held.dat")).ok().as_deref())), "");
-            let pend = Key::open(Hive::Hklm, "SYSTEM\\CurrentControlSet\\Control\\Session Manager").and_then(|k| k.get("PendingFileRenameOperations")).and_then(|v| v.as_multi()).unwrap_or_default();
-            r.check("delete-on-reboot is scheduled for the locked file", pend.iter().any(|p| p.to_lowercase().contains("held.dat")), format!("{} pending entries", pend.len()));
-            r.check("the free file was removed at once", !dir.join("free.dat").exists(), "");
-            r.note(format!("locked by: {:?}", item.map(|i| i.locked_by)));
+            let s = crate::quarantine::Session::open(&crate::paths::quarantine_dir().join(&session_id)).ok()?;
+            Some((s, results, reboot_needed, dir))
         }
-        other => r.check("the request ran", false, format!("{:?}", other.map(|_| ()))),
+        other => {
+            r.check(&format!("{}: the request ran", label), false, format!("{:?}", other.map(|_| ())));
+            None
+        }
     }
-    drop(_held);
+}
+
+fn sc_locked_file() -> Report {
+    use crate::quarantine::Status;
+    let mut r = Report::new("locked_file");
+    // 1. A folder the user can write to (the root of the system drive lets every user create folders that
+    //    every user may change): Windows must NOT be asked to delete the file at the next restart, because a folder
+    //    swapped before the restart would make SYSTEM delete somebody else's file.
+    let root = PathBuf::from(env("SystemDrive")).join("\\").join("WipelyLockTest");
+    if let Some((s, results, reboot_needed, dir)) = quarantine_locked(&mut r, &root, "user-writable folder") {
+        let item = s.manifest.items.first().cloned();
+        r.check("user-writable: the item was handled", results.iter().all(|i| i.ok), format!("{:?}", results.iter().map(|i| (i.status.clone(), i.note.clone())).collect::<Vec<_>>()));
+        r.check("user-writable: the status is Partial (the file stayed)", item.as_ref().is_some_and(|i| i.status == Status::Partial), format!("{:?}", item.as_ref().map(|i| i.status)));
+        r.check("user-writable: no restart is requested", !reboot_needed, "");
+        r.check("user-writable: no delete at restart was scheduled", !pending_rename_has("held.dat"), "");
+        r.check("user-writable: the note says it is in use and asks to try again", item.as_ref().is_some_and(|i| i.note.contains("in use") && i.note.contains("try again")), format!("{:?}", item.as_ref().map(|i| i.note.clone())));
+        r.check("user-writable: the locked file is still where it was", dir.join("held.dat").exists(), "");
+        r.check("user-writable: the free file was removed at once", !dir.join("free.dat").exists(), "");
+        r.check("user-writable: the copy in quarantine has the same hash", item.as_ref().is_some_and(|i| s.payload_path(i).is_some_and(|p| crate::quarantine::hash_file(&p.join("held.dat")).ok().as_deref() == crate::quarantine::hash_file(&dir.join("held.dat")).ok().as_deref())), "");
+        r.note(format!("locked by: {:?}", item.map(|i| i.locked_by)));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    // 2. A folder only administrators can change (under ProgramData): the restart delete is scheduled as before.
+    let root2 = PathBuf::from(env("ProgramData")).join("WipelyLockTestAdmin");
+    if let Some((s, results, reboot_needed, dir)) = quarantine_locked(&mut r, &root2, "admin-only folder") {
+        let item = s.manifest.items.first().cloned();
+        r.check("admin-only: the item was handled", results.iter().all(|i| i.ok), format!("{:?}", results.iter().map(|i| (i.status.clone(), i.note.clone())).collect::<Vec<_>>()));
+        r.check("admin-only: a restart is needed", reboot_needed, "");
+        r.check("admin-only: the status says it is pending a restart", item.as_ref().is_some_and(|i| i.status == Status::PendingReboot), format!("{:?}", item.as_ref().map(|i| i.status)));
+        r.check("admin-only: delete-on-reboot is scheduled for the locked file", pending_rename_has("held.dat"), "");
+        r.check("admin-only: the free file was removed at once", !dir.join("free.dat").exists(), "");
+    }
+    let _ = std::fs::remove_dir_all(&root2);
+    r.finish()
+}
+
+/// A junction planted where an item came from, after it was quarantined: Undo through the real elevated helper must
+/// refuse and put nothing into the folder the junction leads to, and must work once the junction is gone.
+fn sc_planted_restore() -> Report {
+    let mut r = Report::new("planted_restore");
+    let root = PathBuf::from(env("SystemDrive")).join("\\").join("WipelyPlant");
+    let _ = std::fs::remove_dir_all(&root);
+    let app = root.join("Apps\\Vendor");
+    let other = root.join("OtherApp"); // stands in for C:\Program Files\OtherApp, a normal, unprotected folder
+    std::fs::create_dir_all(app.join("inner")).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(app.join("one.dat"), vec![5u8; 4096]).unwrap();
+    std::fs::write(app.join("inner").join("two.txt"), b"two").unwrap();
+    std::fs::write(other.join("theirs.dat"), b"not ours").unwrap();
+    let helper = match ipc::connect_helper() {
+        Ok(h) => h,
+        Err(e) => {
+            r.check("the elevated helper started", false, e);
+            return r.finish();
+        }
+    };
+    let spec = ItemSpec { kind: Kind::Dir, target: app.to_string_lossy().to_string(), value: None };
+    let session = match helper.call(Request::Quarantine { program: "Planted".into(), restore_point: String::new(), items: vec![spec], dry_run: false, tracked: None }) {
+        Ok(Response::Quarantine { results, session_id, .. }) => {
+            r.check("quarantined through the helper", results.iter().all(|i| i.ok) && !app.exists(), format!("{:?}", results.iter().map(|i| i.note.clone()).collect::<Vec<_>>()));
+            session_id
+        }
+        other => {
+            r.check("quarantine ran", false, format!("{:?}", other.map(|_| ())));
+            return r.finish();
+        }
+    };
+    // Plant: the original parent folder becomes a junction to the other program's folder.
+    let parent = root.join("Apps");
+    let _ = std::fs::remove_dir_all(&parent);
+    r.check("junction planted", cleaner_sc::mklink(&parent, &other), "");
+    let restore = |overwrite: bool| helper.call(Request::RestoreFromQuarantine { session_id: session.clone(), only: None, overwrite });
+    match restore(false) {
+        Ok(Response::Restore { results }) => {
+            r.check("the restore was refused", results.iter().all(|i| !i.ok), format!("{:?}", results.iter().map(|i| (i.ok, i.note.clone())).collect::<Vec<_>>()));
+            r.check("the refusal says the folder is not where it was", results.iter().any(|i| i.note.contains("not where it was") || i.note.contains("link")), format!("{:?}", results.iter().map(|i| i.note.clone()).collect::<Vec<_>>()));
+        }
+        other => r.check("the restore request ran", false, format!("{:?}", other.map(|_| ()))),
+    }
+    r.check("nothing was written into the other program's folder", !other.join("Vendor").exists() && std::fs::read_dir(&other).map(|d| d.count()).unwrap_or(0) == 1, "");
+    r.check("the other program's file is untouched", std::fs::read(other.join("theirs.dat")).ok().as_deref() == Some(b"not ours".as_slice()), "");
+    let saved = crate::quarantine::Session::open(&crate::paths::quarantine_dir().join(&session)).ok();
+    r.check("the saved copy was kept", saved.as_ref().is_some_and(|s| s.manifest.items.first().is_some_and(|i| s.payload_path(i).is_some_and(|p| p.exists()) && i.status == crate::quarantine::Status::Quarantined)), "");
+    // Without the junction the same Undo works.
+    let _ = std::fs::remove_dir(&parent);
+    match restore(false) {
+        Ok(Response::Restore { results }) => r.check("Undo works once the junction is gone", results.iter().all(|i| i.ok) && app.join("one.dat").exists() && app.join("inner").join("two.txt").exists(), format!("{:?}", results.iter().map(|i| i.note.clone()).collect::<Vec<_>>())),
+        other => r.check("the second restore ran", false, format!("{:?}", other.map(|_| ()))),
+    }
+    let _ = helper.call(Request::Shutdown);
+    let _ = std::fs::remove_dir_all(&root);
     r.finish()
 }
 
@@ -597,6 +686,7 @@ pub fn run_scenario(name: &str, report: &Path) -> i32 {
         "dry_run_nochange" => sc_dry_run(),
         "undo_restores" => sc_undo(),
         "locked_file" => sc_locked_file(),
+        "planted_restore" => sc_planted_restore(),
         "helper_ipc" => sc_helper_ipc(),
         "regfile_live" => sc_regfile_live(),
         "restore_point" => sc_restore_point(),

@@ -64,7 +64,7 @@ pub fn set_hook(f: Option<Box<dyn Fn(&str)>>) {
     HOOK.with(|h| *h.borrow_mut() = f);
 }
 
-fn hook(_stage: &str) {
+pub(crate) fn hook(_stage: &str) {
     #[cfg(test)]
     HOOK.with(|h| {
         if let Some(f) = h.borrow().as_ref() {
@@ -238,7 +238,12 @@ pub fn write_checked(src: &Path, dst: &Path, dst_expected: &str) -> Result<(), F
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             created = false;
-            o.open(dst)?
+            let f = o.open(dst)?;
+            // A file with several hard links would also change the other names; replace it only if it is alone.
+            if link_count(&f) > 1 {
+                return Err(FsErr::Refused("the existing file has more than one hard link".into()));
+            }
+            f
         }
         Err(e) => return Err(e.into()),
     };
@@ -289,5 +294,208 @@ pub fn set_dacl_checked(p: &Path, expected: &str, sddl: &str) -> Result<(), FsEr
         }
         LocalFree(sd as _);
         res
+    }
+}
+
+/// Number of hard links of an open file (1 when it cannot be read, so the caller is not blocked by a failed query).
+pub fn link_count(f: &File) -> u32 {
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    unsafe {
+        let mut bi: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+        if GetFileInformationByHandle(f.as_raw_handle() as _, &mut bi) == 0 { 1 } else { bi.nNumberOfLinks }
+    }
+}
+
+/// SHA-256 of a file read through a verified handle.
+pub fn hash_checked(p: &Path, expected: &str) -> Result<String, FsErr> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut f = open(p, GENERIC_READ | FILE_READ_ATTRIBUTES, 7, false)?;
+    verify(&f, expected, false)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().iter().map(|b| format!("{:02x}", b)).collect())
+}
+
+/// Creates the folders of `path` one level at a time. `expected` is the location `path` must have (normalised,
+/// lower case). Every level that exists, and every level just created, is opened without following links and must be
+/// exactly where `expected` says, so a link in the chain refuses the whole thing before anything is created below it.
+pub fn ensure_dirs_checked(path: &Path, expected: &str) -> Result<(), FsErr> {
+    let (_, exp_comps) = protect::lexical(expected).map_err(FsErr::Refused)?;
+    let (drive, comps) = protect::lexical(&path.to_string_lossy()).map_err(FsErr::Refused)?;
+    if comps.len() != exp_comps.len() {
+        return Err(FsErr::Refused("the folder is not where it was when the item was saved".into()));
+    }
+    let mut cur = std::path::PathBuf::from(format!("{}\\", drive));
+    let mut cur_exp = format!("{}\\", drive.to_lowercase());
+    for (c, e) in comps.iter().zip(exp_comps.iter()) {
+        if !c.eq_ignore_ascii_case(e) {
+            return Err(FsErr::Refused("the folder is not where it was when the item was saved".into()));
+        }
+        cur.push(c);
+        cur_exp = join_expected(&cur_exp, e);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir(&cur)?,
+            Err(e) => return Err(e.into()),
+        }
+        check_dir(&cur, &cur_exp)?;
+    }
+    Ok(())
+}
+
+// ───────────────────────── who can change a path ─────────────────────────
+
+const ADMIN_SIDS: &[&str] = &["S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"];
+const GENERIC_ALL_: u32 = 0x1000_0000;
+const GENERIC_WRITE_: u32 = 0x4000_0000;
+const WRITE_OWNER: u32 = 0x0008_0000;
+const FILE_DELETE_CHILD: u32 = 0x40;
+
+fn sid_string(sid: *mut core::ffi::c_void) -> String {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    unsafe {
+        let mut s: *mut u16 = std::ptr::null_mut();
+        if ConvertSidToStringSidW(sid, &mut s) == 0 || s.is_null() {
+            return String::new();
+        }
+        let mut n = 0;
+        while *s.add(n) != 0 {
+            n += 1;
+        }
+        let r = String::from_utf16_lossy(std::slice::from_raw_parts(s, n));
+        LocalFree(s as _);
+        r
+    }
+}
+
+/// True when only administrators (and SYSTEM, TrustedInstaller) own `p` and can change it: no other account's
+/// allowed entry grants delete, write-permissions, take-ownership or generic write/all on it, and, for a folder,
+/// none grants deleting a child. Entries that only apply to children are not counted for the object itself.
+fn object_admin_only(p: &Path, is_dir: bool) -> bool {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, GetAce, OWNER_SECURITY_INFORMATION};
+    unsafe {
+        let mut owner: *mut core::ffi::c_void = std::ptr::null_mut();
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut sd: *mut core::ffi::c_void = std::ptr::null_mut();
+        let r = GetNamedSecurityInfoW(crate::util::wide_path(p).as_ptr(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &mut owner, std::ptr::null_mut(), &mut dacl, std::ptr::null_mut(), &mut sd);
+        if r != 0 || sd.is_null() {
+            return false;
+        }
+        let mut ok = !owner.is_null() && ADMIN_SIDS.contains(&sid_string(owner).as_str());
+        if dacl.is_null() {
+            ok = false; // no DACL: everyone has full access
+        } else if ok {
+            let count = (*dacl).AceCount as u32;
+            for i in 0..count {
+                let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+                if GetAce(dacl, i, &mut ace) == 0 || ace.is_null() {
+                    ok = false;
+                    break;
+                }
+                let hdr = ace as *const windows_sys::Win32::Security::ACE_HEADER;
+                if (*hdr).AceType != 0 {
+                    continue; // only plain "allowed" entries matter; denies only narrow access
+                }
+                if (*hdr).AceFlags & 0x08 != 0 {
+                    continue; // inherit only: applies to children
+                }
+                let a = ace as *const ACCESS_ALLOWED_ACE;
+                let sid = std::ptr::addr_of!((*a).SidStart) as *mut core::ffi::c_void;
+                let who = sid_string(sid);
+                if ADMIN_SIDS.contains(&who.as_str()) || who == "S-1-3-0" || who == "S-1-3-1" {
+                    continue; // creator owner entries only apply to what an owner creates
+                }
+                let m = (*a).Mask;
+                let mut bad = DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_ALL_ | GENERIC_WRITE_;
+                if is_dir {
+                    bad |= FILE_DELETE_CHILD;
+                }
+                if m & bad != 0 {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        LocalFree(sd as _);
+        ok
+    }
+}
+
+/// May a delete that Windows carries out at the next restart (as SYSTEM, following the path then) be scheduled for
+/// `file`? Only when nobody but administrators can replace the file or any folder above it, and none of them is a link.
+/// Otherwise a parent swapped before the restart could make SYSTEM delete somebody else's file.
+pub fn reboot_delete_is_safe(file: &Path) -> bool {
+    let Ok(md) = std::fs::symlink_metadata(file) else { return false };
+    if md.file_attributes() & REPARSE != 0 {
+        return false;
+    }
+    if !object_admin_only(file, md.is_dir()) {
+        return false;
+    }
+    let mut cur = file.parent();
+    while let Some(d) = cur {
+        let Ok(m) = std::fs::symlink_metadata(d) else { return false };
+        if m.file_attributes() & REPARSE != 0 {
+            return false;
+        }
+        if d.parent().is_none() {
+            // the drive root: only the right to delete children matters (users may create folders there)
+            return object_root_ok(d);
+        }
+        if !object_admin_only(d, true) {
+            return false;
+        }
+        cur = d.parent();
+    }
+    false
+}
+
+fn object_root_ok(root: &Path) -> bool {
+    // A drive root is owned by SYSTEM or TrustedInstaller and users get only "create folders"; do not insist on that
+    // beyond refusing a delete-child grant to anybody else.
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, GetAce};
+    unsafe {
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut sd: *mut core::ffi::c_void = std::ptr::null_mut();
+        let r = GetNamedSecurityInfoW(crate::util::wide_path(root).as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), &mut dacl, std::ptr::null_mut(), &mut sd);
+        if r != 0 || sd.is_null() || dacl.is_null() {
+            return false;
+        }
+        let mut ok = true;
+        for i in 0..(*dacl).AceCount as u32 {
+            let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+            if GetAce(dacl, i, &mut ace) == 0 || ace.is_null() {
+                ok = false;
+                break;
+            }
+            let hdr = ace as *const windows_sys::Win32::Security::ACE_HEADER;
+            if (*hdr).AceType != 0 || (*hdr).AceFlags & 0x08 != 0 {
+                continue;
+            }
+            let a = ace as *const ACCESS_ALLOWED_ACE;
+            let who = sid_string(std::ptr::addr_of!((*a).SidStart) as *mut core::ffi::c_void);
+            if ADMIN_SIDS.contains(&who.as_str()) || who == "S-1-3-0" || who == "S-1-3-1" {
+                continue;
+            }
+            if (*a).Mask & (FILE_DELETE_CHILD | GENERIC_ALL_ | GENERIC_WRITE_ | WRITE_DAC | WRITE_OWNER) != 0 {
+                ok = false;
+                break;
+            }
+        }
+        LocalFree(sd as _);
+        ok
     }
 }

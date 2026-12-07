@@ -49,6 +49,11 @@ pub struct QItem {
     pub locked_by: Vec<String>,
     /// Extra saved data (the service configuration as JSON).
     pub extra: Option<String>,
+    /// Where the original really was when it was quarantined (links resolved, normalised, lower case). A restore goes
+    /// only to this location. Sessions made before version 1.0.0 do not have it; for them the recorded path itself
+    /// must be the real location.
+    #[serde(default)]
+    pub resolved: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -156,6 +161,7 @@ pub fn new_session_id() -> String {
 impl Session {
     pub fn create(program: &str) -> std::io::Result<Session> {
         let id = new_session_id();
+        ensure_roots()?;
         let dir = crate::paths::quarantine_dir().join(&id);
         std::fs::create_dir_all(&dir)?;
         let s = Session { dir, manifest: Manifest { version: 1, id, created: now_secs(), program: program.to_string(), restore_point: String::new(), reboot_needed: false, items: Vec::new() } };
@@ -194,7 +200,7 @@ impl Session {
     }
 
     fn blank(kind: Kind, original: &str) -> QItem {
-        QItem { id: 0, kind, original: original.to_string(), value: None, payload: None, size: 0, sha256: String::new(), attributes: 0, sddl: None, files: vec![], status: Status::Quarantined, note: String::new(), locked_by: vec![], extra: None }
+        QItem { id: 0, kind, original: original.to_string(), value: None, payload: None, size: 0, sha256: String::new(), attributes: 0, sddl: None, files: vec![], status: Status::Quarantined, note: String::new(), locked_by: vec![], extra: None, resolved: None }
     }
 
     /// Moves a file or folder into the session. Returns the index of the manifest item.
@@ -207,8 +213,17 @@ impl Session {
         if is_reparse(&src) {
             return Err("it is a link; links are never followed or removed".into());
         }
+        // The path asked for must be the real location. A link planted between the scan and now would otherwise
+        // send the move or the copy to another program's folder, and nothing below could tell.
+        let want = protect::norm_lower(original).ok_or("bad path")?;
+        let src_exp = safefs::expected_for(&src).ok_or("cannot resolve where it is")?;
+        if src_exp != want {
+            return Err(format!("a link is in the path (it leads to {}); nothing was moved", src_exp));
+        }
+        safefs::check_protected(&src_exp).map_err(|e| e.text())?;
         let (files, size, links) = inventory(&src).map_err(|e| format!("cannot read it: {}", e))?;
         let mut item = Self::blank(kind, original);
+        item.resolved = Some(src_exp.clone());
         item.size = size;
         item.sha256 = tree_hash(&files);
         item.files = files;
@@ -221,10 +236,8 @@ impl Session {
         let dest_dir = payload.parent().unwrap().to_path_buf();
         std::fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
         item.payload = Some(rel);
-        // Where the original must really be, and where the session folder really is: both resolved now, before any
-        // object is opened. From the open on, only the handles are trusted.
-        let src_exp = safefs::expected_for(&src).ok_or("cannot resolve where it is")?;
-        safefs::check_protected(&src_exp).map_err(|e| e.text())?;
+        // Where the session folder really is, resolved before any object is opened. From the open on, only the
+        // handles are trusted.
         let dest_exp = safefs::resolve(&dest_dir).ok_or("cannot resolve the quarantine folder")?;
         let name = payload.file_name().unwrap().to_os_string();
         match safefs::move_into(&src, &src_exp, &dest_dir, &dest_exp, &name, false) {
@@ -282,19 +295,24 @@ impl Session {
             copy_empty_dirs(src, payload);
         }
         let mut pending = false;
+        let mut in_use: Vec<String> = Vec::new();
         for (f, exp) in &copied {
             match safefs::delete_checked(f, exp, false) {
                 Ok(()) => {}
                 Err(safefs::FsErr::Refused(m)) => failed.push(format!("{} ({})", f.display(), m)),
                 Err(_) => {
                     let holders = locking_processes(f);
-                    for h in holders {
-                        if !item.locked_by.contains(&h) {
-                            item.locked_by.push(h);
+                    for h in &holders {
+                        if !item.locked_by.contains(h) {
+                            item.locked_by.push(h.clone());
                         }
                     }
-                    if schedule_delete_on_reboot(f) {
+                    // Windows would follow this path at the next restart, as SYSTEM. That is acceptable only when
+                    // nobody but administrators can replace the file or a folder above it.
+                    if safefs::reboot_delete_is_safe(f) && schedule_delete_on_reboot(f) {
                         pending = true;
+                    } else {
+                        in_use.push(f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
                     }
                 }
             }
@@ -307,14 +325,24 @@ impl Session {
             for d in dirs {
                 let rel = d.strip_prefix(src).map(|r| r.to_string_lossy().to_string()).unwrap_or_default();
                 let exp = safefs::join_expected(src_exp, &rel);
-                if safefs::delete_checked(&d, &exp, true).is_err() && pending {
+                if safefs::delete_checked(&d, &exp, true).is_err() && pending && safefs::reboot_delete_is_safe(&d) {
                     schedule_delete_on_reboot(&d);
                 }
             }
         }
-        if !failed.is_empty() {
+        if !failed.is_empty() || !in_use.is_empty() {
             item.status = Status::Partial;
-            item.note = format!("{} file(s) could not be copied and stayed in place: {}", failed.len(), failed.iter().take(3).cloned().collect::<Vec<_>>().join(", "));
+            let mut notes = Vec::new();
+            if !failed.is_empty() {
+                notes.push(format!("{} file(s) could not be copied and stayed in place: {}", failed.len(), failed.iter().take(3).cloned().collect::<Vec<_>>().join(", ")));
+            }
+            if !in_use.is_empty() {
+                notes.push(format!("{} file(s) are in use and stayed in place: {}. Close the program and try again", in_use.len(), in_use.iter().take(3).cloned().collect::<Vec<_>>().join(", ")));
+            }
+            item.note = notes.join("; ");
+            if pending {
+                self.manifest.reboot_needed = true;
+            }
         } else if pending {
             item.status = Status::PendingReboot;
             item.note = "some files are in use; they will be removed at the next restart".into();
@@ -395,9 +423,26 @@ impl Session {
                 let target = PathBuf::from(&item.original);
                 let other = |e: String| RestoreError::Other(e);
                 let tname = target.file_name().ok_or_else(|| other("bad target".into()))?.to_os_string();
+                // The only place this item may go back to: where it really was when it was quarantined. For a session
+                // from before 1.0.0 that is the recorded path itself, so the path must not lead anywhere else now.
+                let lexical = protect::norm_lower(&item.original).ok_or_else(|| other("bad target".into()))?;
+                let texp = item.resolved.clone().unwrap_or_else(|| lexical.clone());
+                if texp != lexical {
+                    return Err(other("the original location is recorded under a link; it is not restored automatically".into()));
+                }
+                let parent = target.parent().ok_or_else(|| other("bad target".into()))?.to_path_buf();
+                let parent_exp = texp.rsplit_once('\\').map(|(p, _)| p.to_string()).ok_or_else(|| other("bad target".into()))?;
+                safefs::check_protected(&texp).map_err(|e| other(e.text()))?;
                 if is_reparse(&target) {
                     return Err(other("a link is in the way at the original location".into()));
                 }
+                // Level by level, every folder must be exactly where it was; a link planted in its place refuses the
+                // restore before anything is created or written. The saved copy stays where it is.
+                let moved = |e: safefs::FsErr| match e {
+                    safefs::FsErr::Refused(m) => other(format!("the original folder is not where it was ({}); the saved copy was kept", m)),
+                    e => other(e.text()),
+                };
+                safefs::ensure_dirs_checked(&parent, &parent_exp).map_err(moved)?;
                 let mut replace = false;
                 if target.exists() {
                     if !overwrite {
@@ -405,21 +450,12 @@ impl Session {
                     }
                     if target.is_dir() {
                         // Merge: existing files are replaced by the saved ones.
-                        let texp = safefs::expected_for(&target).ok_or_else(|| other("cannot resolve the original location".into()))?;
-                        safefs::check_protected(&texp).map_err(|e| other(e.text()))?;
                         merge_tree(&payload, &target, &texp)?;
                         let _ = std::fs::remove_dir_all(&payload);
-                        return self.finish_restore(idx, &item, &target);
+                        return self.finish_restore(idx, &item, &target, &texp);
                     }
                     replace = true;
                 }
-                let parent = target.parent().ok_or_else(|| other("bad target".into()))?.to_path_buf();
-                std::fs::create_dir_all(&parent).map_err(|e| other(e.to_string()))?;
-                // The user-writable side: the parent is resolved now and checked against the protection list, then it
-                // is opened once and the payload is renamed into that handle.
-                let parent_exp = safefs::resolve(&parent).ok_or_else(|| other("cannot resolve the original location".into()))?;
-                let texp = safefs::join_expected(&parent_exp, &tname.to_string_lossy());
-                safefs::check_protected(&texp).map_err(|e| other(e.text()))?;
                 let pexp = safefs::expected_for(&payload).ok_or_else(|| other("cannot resolve the saved copy".into()))?;
                 let sess_exp = safefs::resolve(&self.dir).ok_or_else(|| other("cannot resolve the quarantine folder".into()))?;
                 if !protect::is_inside(&pexp, &sess_exp) {
@@ -427,19 +463,19 @@ impl Session {
                 }
                 match safefs::move_into(&payload, &pexp, &parent, &parent_exp, &tname, replace) {
                     Ok(()) => {}
-                    Err(safefs::FsErr::Refused(m)) => return Err(other(m)),
+                    Err(safefs::FsErr::Refused(m)) => return Err(other(format!("the original folder is not where it was ({}); the saved copy was kept", m))),
                     Err(e) => {
                         crate::log::info(&format!("restore by move failed ({}), copying instead", e.text()));
                         merge_tree(&payload, &target, &texp)?;
                         let _ = if payload.is_dir() { std::fs::remove_dir_all(&payload) } else { std::fs::remove_file(&payload) };
                     }
                 }
-                self.finish_restore(idx, &item, &target)
+                self.finish_restore(idx, &item, &target, &texp)
             }
             Kind::RegKey | Kind::RegValue | Kind::SharedDll => {
                 let payload = self.payload_path(&item).ok_or_else(|| RestoreError::Other("nothing was saved for it".into()))?;
                 let bytes = std::fs::read(&payload).map_err(|e| RestoreError::Other(e.to_string()))?;
-                regfile::import_text(&regfile::text_from_bytes(&bytes)).map_err(RestoreError::Other)?;
+                regfile::import_text_checked(&regfile::text_from_bytes(&bytes)).map_err(RestoreError::Other)?;
                 self.set_status(idx, Status::Restored, "");
                 Ok(())
             }
@@ -447,19 +483,20 @@ impl Session {
         }
     }
 
-    fn finish_restore(&mut self, idx: usize, item: &QItem, target: &Path) -> Result<(), RestoreError> {
-        // Verify the restored files against the manifest.
+    /// `texp` is the location verified for this restore; it is the only one used here, never a fresh resolution.
+    fn finish_restore(&mut self, idx: usize, item: &QItem, target: &Path, texp: &str) -> Result<(), RestoreError> {
+        safefs::hook("after_restore_move");
+        // Verify the restored files against the manifest, reading through verified handles.
+        let is_dir = std::fs::symlink_metadata(target).map(|m| m.is_dir()).unwrap_or(false);
         for f in &item.files {
-            let p = if target.is_dir() { target.join(&f.rel) } else { target.to_path_buf() };
-            match hash_file(&p) {
+            let (p, exp) = if is_dir { (target.join(&f.rel), safefs::join_expected(texp, &f.rel)) } else { (target.to_path_buf(), texp.to_string()) };
+            match safefs::hash_checked(&p, &exp) {
                 Ok(h) if h == f.sha256 => {}
                 _ => return Err(RestoreError::Other(format!("{} did not verify after the restore", f.rel))),
             }
         }
         if let Some(s) = &item.sddl {
-            if let Some(exp) = safefs::expected_for(target) {
-                let _ = safefs::set_dacl_checked(target, &exp, s);
-            }
+            let _ = safefs::set_dacl_checked(target, texp, s);
         }
         self.set_status(idx, Status::Restored, "");
         Ok(())
@@ -512,6 +549,35 @@ fn merge_tree(from: &Path, to: &Path, expected: &str) -> Result<(), RestoreError
         let e = e.map_err(map)?;
         let name = e.file_name();
         merge_tree(&e.path(), &to.join(&name), &safefs::join_expected(expected, &name.to_string_lossy()))?;
+    }
+    Ok(())
+}
+
+/// The folders that hold the quarantine. When the helper has to create them they get the same permissions as the
+/// tracked-install records (Administrators and SYSTEM full control, users read only), so no ordinary user can own or
+/// replace them. A folder that already exists (made by an earlier version) is left as it is, but a link there is
+/// refused and unexpected permissions are logged. Not applied when `WIPELY_DATA_DIR` moves the data (tests).
+fn ensure_roots() -> std::io::Result<()> {
+    if std::env::var_os("WIPELY_DATA_DIR").is_some() {
+        return std::fs::create_dir_all(crate::paths::quarantine_dir());
+    }
+    for p in [crate::paths::data_dir(), crate::paths::quarantine_dir()] {
+        match std::fs::symlink_metadata(&p) {
+            Ok(m) => {
+                if !m.is_dir() || is_reparse(&p) {
+                    return Err(std::io::Error::other(format!("{} is a link or not a folder", p.display())));
+                }
+                if let Some(sddl) = get_sddl(&p) {
+                    if let Err(e) = crate::tracking::acl_sddl_ok(&sddl, true) {
+                        crate::log::warn(&format!("{} has unexpected permissions ({})", p.display(), e));
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                crate::tracking::create_secure_dir(&p).map_err(std::io::Error::other)?;
+            }
+            Err(e) => return Err(e),
+        }
     }
     Ok(())
 }
@@ -642,7 +708,9 @@ mod tests {
         let d = std::env::temp_dir().join(format!("wipely-q-{}-{}", tag, std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        d
+        // the real (long-name) form: quarantine refuses a path that is not its own real location
+        let c = std::fs::canonicalize(&d).unwrap();
+        PathBuf::from(c.to_string_lossy().trim_start_matches("\\\\?\\"))
     }
 
     #[test]
@@ -669,6 +737,7 @@ mod tests {
                 note: "n".into(),
                 locked_by: vec!["proc.exe".into()],
                 extra: Some("{}".into()),
+                resolved: None,
             }],
         };
         let t = serde_json::to_string_pretty(&m).unwrap();
@@ -973,6 +1042,127 @@ mod tests {
         assert_eq!(std::fs::read(original.join("sub").join("data.bin")).unwrap(), b"data");
         assert_eq!(s.manifest.items[0].status, Status::Restored);
         let _ = std::fs::remove_dir_all(&sess_dir);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn restore_refuses_a_junction_planted_after_the_quarantine() {
+        for old_format in [false, true] {
+            let root = temp_root(if old_format { "plantold" } else { "plantnew" });
+            let (mut s, idx, src) = quarantined_one(&root);
+            if old_format {
+                s.manifest.items[idx].resolved = None; // a session written by 0.1.x to 0.3.x
+            } else {
+                assert!(s.manifest.items[idx].resolved.is_some());
+            }
+            let parent = src.parent().unwrap().to_path_buf();
+            let other = victim_dir(&root, "OtherApp");
+            std::fs::remove_dir_all(&parent).unwrap();
+            mkjunction(&parent, &other);
+            let r = s.restore_fs_or_reg(idx, false);
+            assert!(matches!(r, Err(RestoreError::Other(_))), "{:?}", r);
+            assert!(!other.join("Vendor").exists(), "nothing was put into the other folder");
+            assert!(other.join("prog").join("precious.dat").exists());
+            assert_eq!(s.manifest.items[idx].status, Status::Quarantined);
+            assert!(s.payload_path(&s.manifest.items[idx]).unwrap().exists(), "the saved copy is kept");
+            // The same restore works once the link is gone.
+            std::fs::remove_dir(&parent).unwrap();
+            s.restore_fs_or_reg(idx, false).unwrap();
+            assert!(src.join("one.dat").exists());
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn restore_refuses_a_link_in_a_missing_ancestor_chain() {
+        let root = temp_root("plantdeep");
+        let (mut s, idx, src) = quarantined_one(&root);
+        // The folder the item came from is gone and its grandparent is now a junction.
+        let grand = src.parent().unwrap().to_path_buf();
+        let other = victim_dir(&root, "OtherApp");
+        std::fs::remove_dir_all(&grand).unwrap();
+        mkjunction(&grand, &other);
+        let r = s.restore_fs_or_reg(idx, false);
+        assert!(r.is_err());
+        assert!(!other.join("Vendor").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn quarantine_refuses_a_junction_planted_before_the_move() {
+        let root = temp_root("plantin");
+        let other = victim_dir(&root, "OtherApp");
+        std::fs::create_dir_all(other.join("Vendor")).unwrap();
+        std::fs::write(other.join("Vendor").join("keep.txt"), b"keep").unwrap();
+        let link = root.join("apps");
+        mkjunction(&link, &other);
+        let mut s = Session::create("Test").unwrap();
+        // The scan saw root\apps\Vendor; now apps is a link to another program's folder.
+        let r = s.quarantine_fs(Kind::Dir, &link.join("Vendor").to_string_lossy());
+        assert!(r.as_ref().err().is_some_and(|e| e.contains("link")), "{:?}", r);
+        assert!(other.join("Vendor").join("keep.txt").exists());
+        assert!(s.manifest.items.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_dacl_step_uses_the_location_verified_for_the_restore() {
+        let root = temp_root("daclswap");
+        let (mut s, idx, src) = quarantined_one(&root);
+        s.manifest.items[idx].sddl = Some("D:(A;OICI;FA;;;WD)".into());
+        let parent = src.parent().unwrap().to_path_buf();
+        // Behind the junction: a folder with the same name and the same files (so only the location can tell).
+        let evil = root.join("evil");
+        std::fs::create_dir_all(evil.join("Vendor").join("inner")).unwrap();
+        std::fs::write(evil.join("Vendor").join("one.dat"), vec![7u8; 3000]).unwrap();
+        std::fs::write(evil.join("Vendor").join("inner").join("two.txt"), b"two").unwrap();
+        let before = get_sddl(&evil.join("Vendor"));
+        safefs::set_hook(Some(swap_once(parent.clone(), evil.clone(), "after_restore_move")));
+        let r = s.restore_fs_or_reg(idx, false);
+        safefs::set_hook(None);
+        assert!(r.is_err(), "{:?}", r);
+        assert!(root.join("Apps_aside").exists(), "the swap really happened");
+        assert_eq!(get_sddl(&evil.join("Vendor")), before, "the other object's permissions were not changed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reboot_delete_is_only_for_admin_only_places() {
+        let root = temp_root("reboot");
+        let f = root.join("locked.dll");
+        std::fs::write(&f, b"x").unwrap();
+        assert!(!safefs::reboot_delete_is_safe(&f), "a file in a folder the user owns must not be scheduled");
+        assert!(!safefs::reboot_delete_is_safe(&root));
+        let missing = root.join("nope.dll");
+        assert!(!safefs::reboot_delete_is_safe(&missing));
+        let np = Path::new("C:\\Windows\\System32\\notepad.exe");
+        if np.exists() {
+            assert!(safefs::reboot_delete_is_safe(np), "a file under System32 is admin-only");
+        }
+        // a junction in the chain is never safe, wherever it leads
+        let link = root.join("lnk");
+        mkjunction(&link, Path::new("C:\\Windows\\System32"));
+        assert!(!safefs::reboot_delete_is_safe(&link.join("notepad.exe")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_hard_linked_destination_is_not_overwritten() {
+        let root = temp_root("hardlink");
+        let a = root.join("a.txt");
+        let b = root.join("b.txt");
+        std::fs::write(&a, b"original").unwrap();
+        std::fs::hard_link(&a, &b).unwrap();
+        let src = root.join("saved.txt");
+        std::fs::write(&src, b"saved copy").unwrap();
+        let exp = safefs::expected_for(&a).unwrap();
+        let r = safefs::write_checked(&src, &a, &exp);
+        assert!(matches!(r, Err(safefs::FsErr::Refused(_))), "{:?}", r);
+        assert_eq!(std::fs::read(&b).unwrap(), b"original");
+        // alone, it is replaced
+        std::fs::remove_file(&b).unwrap();
+        safefs::write_checked(&src, &a, &exp).unwrap();
+        assert_eq!(std::fs::read(&a).unwrap(), b"saved copy");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

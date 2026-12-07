@@ -79,6 +79,7 @@ $needs = @{
     'forced_broken'     = 'Ember'
     'batch_two'         = 'Cedar', 'Dune'
     'locked_file'       = @()
+    'planted_restore'   = @()
     'helper_ipc'        = @()
     'regfile_live'      = @()
     'restore_point'     = @()
@@ -94,7 +95,7 @@ $needs = @{
     'track_msi'         = @()
     'track_shared'      = @()
 }
-$order = 'dry_run_nochange', 'undo_restores', 'msi_full', 'inno_leftovers', 'nsis_leftovers', 'forced_broken', 'batch_two', 'locked_file', 'helper_ipc', 'regfile_live', 'restore_point', 'neighbour_survives', 'cleaner_all', 'cleaner_links', 'track_inno', 'track_nsis', 'track_portable', 'track_tamper', 'track_resume', 'track_nojournal', 'track_msi', 'track_shared'
+$order = 'dry_run_nochange', 'undo_restores', 'msi_full', 'inno_leftovers', 'nsis_leftovers', 'forced_broken', 'batch_two', 'locked_file', 'planted_restore', 'helper_ipc', 'regfile_live', 'restore_point', 'neighbour_survives', 'cleaner_all', 'cleaner_links', 'track_inno', 'track_nsis', 'track_portable', 'track_tamper', 'track_resume', 'track_nojournal', 'track_msi', 'track_shared'
 # `-Only a,b` arrives as one string "a,b" when the script is started with -File: split it.
 $Only = @($Only | ForEach-Object { $_ -split '[,;\s]+' } | Where-Object { $_ })
 if ($Only.Count -gt 0) { $order = $order | Where-Object { $Only -contains $_ } }
