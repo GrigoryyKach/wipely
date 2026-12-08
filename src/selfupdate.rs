@@ -145,6 +145,54 @@ pub fn fetch_release(id: &str, repo: &str) -> Option<Release> {
     parse_release(&serde_json::from_slice(&out.stdout).ok()?)
 }
 
+/// URL whose redirect names the latest tag. The test override `<ID>_UPDATE_LATEST` replaces it.
+pub fn latest_url(id: &str, repo: &str) -> String {
+    match std::env::var(env_name(id, "UPDATE_LATEST")) {
+        Ok(v) if !v.is_empty() => v,
+        _ => format!("https://github.com/{repo}/releases/latest"),
+    }
+}
+
+/// Tag from a `Location` value such as `https://github.com/o/r/releases/tag/v1.2.3` (or the same as a path).
+/// A repository without releases redirects to `/releases`, which has no tag: `None`.
+pub fn parse_location_tag(location: &str) -> Option<String> {
+    let rest = location.trim().split_once("/releases/tag/")?.1;
+    let tag = rest.split(['?', '#', '/']).next().unwrap_or_default();
+    if tag.is_empty() { None } else { Some(tag.to_string()) }
+}
+
+/// The tag from the raw response headers of a request to `releases/latest` (the last `Location` wins).
+pub fn parse_latest_headers(headers: &str) -> Option<String> {
+    let loc = headers.lines().rev().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim().eq_ignore_ascii_case("location").then(|| v.trim().to_string())
+    })?;
+    parse_location_tag(&loc)
+}
+
+/// Latest release WITHOUT the API (no rate limit): one request to `releases/latest` without following the
+/// redirect, whose `Location` carries the tag. The result has no assets (`Release::assets` is empty): the
+/// file data is fetched through the API only when an update is really started (`complete`).
+/// With `<ID>_UPDATE_API` set (tests) the full release comes from that URL instead.
+pub fn fetch_latest(id: &str, repo: &str) -> Option<Release> {
+    if std::env::var(env_name(id, "UPDATE_API")).is_ok_and(|v| !v.is_empty()) {
+        return fetch_release(id, repo);
+    }
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let out = curl()
+        .args(["-s", "--max-time", "10", "-A", "NIMVORO-updater", "-o", null, "-D", "-", &latest_url(id, repo)])
+        .stdout(Stdio::piped())
+        .output()
+        .ok()?;
+    let tag = parse_latest_headers(&String::from_utf8_lossy(&out.stdout))?;
+    Some(Release { html_url: format!("https://github.com/{repo}/releases/tag/{tag}"), tag, assets: Vec::new() })
+}
+
+/// A release from `fetch_latest` gets its files (name, size, digest) through the API; a full one is returned as is.
+pub fn complete(id: &str, repo: &str, r: Release) -> Option<Release> {
+    if r.assets.is_empty() { fetch_release(id, repo) } else { Some(r) }
+}
+
 /// The archive for this platform: `*-win-x64.zip` or `*-linux-x64.tar.gz`.
 pub fn pick_asset(r: &Release, windows: bool) -> Option<&Asset> {
     let suffix = if windows { "-win-x64.zip" } else { "-linux-x64.tar.gz" };
@@ -543,8 +591,8 @@ pub struct Restart {
     pub exit: Option<fn()>,
 }
 
-/// Whole update on a worker thread; on success the process exits after the new one has been started.
-pub fn run(id: &'static str, release: Release, shared: Shared, restart: Restart) {
+/// Whole update on a worker thread (`repo` is `owner/name`, for the API call when `release` has no files yet); on success the process exits after the new one has been started.
+pub fn run(id: &'static str, repo: String, release: Release, shared: Shared, restart: Restart) {
     std::thread::spawn(move || {
         let exe = match std::env::current_exe() {
             Ok(e) => e,
@@ -555,6 +603,10 @@ pub fn run(id: &'static str, release: Release, shared: Shared, restart: Restart)
         };
         let allow_http = std::env::var(env_name(id, "UPDATE_API")).is_ok_and(|v| !v.is_empty());
         set_phase(&shared, Phase::Downloading { done: 0, total: 0 });
+        // The check had no file data (no API call then): get it now. A failure is an ordinary download error.
+        let Some(release) = complete(id, &repo, release) else {
+            return set_phase(&shared, Phase::Failed(UpdateError::Download));
+        };
         if let Err(e) = install(id, &release, &shared, &dir, &exe, allow_http) {
             return set_phase(&shared, Phase::Failed(e));
         }
@@ -656,6 +708,66 @@ mod tests {
         assert_eq!(choose_route(Some(l.clone()), false), Route::Launcher(l));
         assert_eq!(choose_route(None, true), Route::SelfUpdate);
         assert_eq!(choose_route(None, false), Route::OpenPage);
+    }
+
+    #[test]
+    fn location_tags() {
+        assert_eq!(parse_location_tag("https://github.com/o/r/releases/tag/v1.2.3").as_deref(), Some("v1.2.3"));
+        assert_eq!(parse_location_tag("/o/r/releases/tag/v2?x=1").as_deref(), Some("v2"));
+        assert_eq!(parse_location_tag("https://github.com/o/r/releases"), None);
+        assert_eq!(parse_location_tag("https://github.com/o/r/releases/tag/"), None);
+        assert_eq!(parse_location_tag(""), None);
+        let h = "HTTP/2 302 \r\ncontent-type: text/html\r\nLocation: https://github.com/o/r/releases/tag/v3.0.0\r\n\r\n";
+        assert_eq!(parse_latest_headers(h).as_deref(), Some("v3.0.0"));
+        assert_eq!(parse_latest_headers("HTTP/2 200 \r\n\r\n"), None);
+        assert_eq!(parse_latest_headers("HTTP/2 302 \r\nlocation: https://github.com/o/r/releases\r\n\r\n"), None);
+    }
+
+    /// One-shot local server: answers `count` requests with `reply`, returns the number of requests it saw.
+    fn serve(reply: String, count: usize) -> (u16, std::thread::JoinHandle<usize>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            let mut n = 0;
+            for _ in 0..count {
+                let Ok((mut c, _)) = l.accept() else { break };
+                let mut buf = [0u8; 2048];
+                let _ = c.read(&mut buf);
+                let _ = c.write_all(reply.as_bytes());
+                n += 1;
+            }
+            n
+        });
+        (port, h)
+    }
+
+    #[test]
+    fn latest_from_redirect_without_api() {
+        let loc = "https://github.com/o/r/releases/tag/v9.9.9";
+        let (port, h) = serve(format!("HTTP/1.1 302 Found\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), 1);
+        // SAFETY: the variable is only used by this test.
+        unsafe { std::env::set_var("REDIRTEST_UPDATE_LATEST", format!("http://127.0.0.1:{port}/o/r/releases/latest")) };
+        let r = fetch_latest("redirtest", "o/r").expect("tag");
+        assert_eq!(r.tag, "v9.9.9");
+        assert_eq!(r.html_url, loc);
+        assert!(r.assets.is_empty());
+        assert_eq!(h.join().unwrap(), 1);
+    }
+
+    #[test]
+    fn latest_without_releases_is_none() {
+        let (port, h) = serve("HTTP/1.1 302 Found\r\nLocation: https://github.com/o/r/releases\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(), 1);
+        // SAFETY: the variable is only used by this test.
+        unsafe { std::env::set_var("NOREL_UPDATE_LATEST", format!("http://127.0.0.1:{port}/x")) };
+        assert!(fetch_latest("norel", "o/r").is_none());
+        let _ = h.join();
+    }
+
+    #[test]
+    fn complete_keeps_full_release() {
+        let full = release(&["A-win-x64.zip"]);
+        assert_eq!(complete("nothing", "o/r", full).unwrap().assets.len(), 1);
     }
 
     #[test]

@@ -100,7 +100,7 @@ impl Updater {
         self.set(UpdateState::Checking);
         let me = self.clone();
         std::thread::spawn(move || {
-            let st = match selfupdate::fetch_release(me.id, me.repo) {
+            let st = match selfupdate::fetch_latest(me.id, me.repo) {
                 Some(r) if is_newer(&r.tag, me.current) => {
                     let st = UpdateState::Available { version: r.tag.trim_start_matches('v').to_string(), url: r.html_url.clone() };
                     if let Ok(mut g) = me.release.lock() {
@@ -150,7 +150,7 @@ impl Updater {
                 let release = self.release.lock().ok().and_then(|g| g.clone());
                 if let Some(r) = release {
                     selfupdate::set_phase(&self.phase, Phase::Downloading { done: 0, total: 0 });
-                    selfupdate::run(self.id, r, self.phase.clone(), self.restart.clone());
+                    selfupdate::run(self.id, self.repo.to_string(), r, self.phase.clone(), self.restart.clone());
                     return false;
                 }
             }
