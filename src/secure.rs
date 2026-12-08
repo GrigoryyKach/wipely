@@ -56,6 +56,12 @@ pub fn enforce() -> bool {
     !cfg!(test)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests only: `ensure_roots` on this thread fails with this text, as it does for an unelevated user (error 5 or 1307).
+    pub static ROOTS_REFUSED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Owners the helper's own objects can have: SYSTEM, Administrators, TrustedInstaller.
 pub fn owner_trusted(sid: &str) -> bool {
     safefs::ADMIN_SIDS.contains(&sid)
@@ -230,6 +236,10 @@ pub fn logs_ready() -> bool {
 /// The data folder, `Quarantine`, `Logs` and `Tracked`, in this order, each secured before the next is touched. Cheap
 /// enough to run before every operation that uses them. Nothing here writes a log line.
 pub fn ensure_roots() -> Result<(), String> {
+    #[cfg(test)]
+    if let Some(m) = ROOTS_REFUSED.with(|r| r.borrow().clone()) {
+        return Err(m);
+    }
     if !enforce() {
         #[cfg(test)]
         crate::paths::test_init();
@@ -251,6 +261,23 @@ pub fn ensure_roots() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// What a request that only reads the records needs when the caller is not elevated (the window): the data folder is not
+/// a link. Nothing is created, repaired or opened for writing; a missing folder is fine (nothing recorded yet). The
+/// records folder and each record are then checked by `tracking::Store` (owner and permissions) as they are read.
+pub fn check_roots_readonly() -> Result<(), String> {
+    if !enforce() {
+        return Ok(());
+    }
+    let data = crate::paths::data_dir();
+    match std::fs::symlink_metadata(&data) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(refusal(&data, &why_open(&e))),
+        Ok(md) if md.file_attributes() & REPARSE != 0 => Err(refusal(&data, R_LINK)),
+        Ok(md) if !md.is_dir() => Err(refusal(&data, R_NOT_FOLDER)),
+        Ok(_) => Ok(()),
+    }
 }
 
 /// Opens the helper's log file for appending: not through a link, and not a file with several hard links.

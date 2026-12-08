@@ -239,15 +239,28 @@ fn needs_data_folders(req: &Request) -> bool {
     )
 }
 
+/// Requests that only read the records. An unelevated caller (the window) may run them: nothing is created or repaired.
+fn read_only(req: &Request) -> bool {
+    matches!(req, Request::TrackList | Request::TrackedScan { .. })
+}
+
 pub fn handle(st: &mut HelperState, req: Request) -> Response {
+    handle_as(st, req, is_elevated())
+}
+
+/// `handle` with the caller's rights given (tests).
+pub fn handle_as(st: &mut HelperState, req: Request, elevated: bool) -> Response {
     if let Err(e) = validate(&req) {
         crate::log::warn(&format!("rejected a request: {}", e));
         return Response::Err { message: e };
     }
     // Everything that reads or writes Wipely's own data under ProgramData first makes sure that data is in folders only
     // administrators can change. A link or a folder that cannot be secured refuses the request, and nothing is touched.
+    // Reading the records repairs nothing, so an unelevated caller only checks that the data folder is not a link;
+    // securing the folders (which needs administrator rights) stays with the elevated helper.
     if needs_data_folders(&req) {
-        if let Err(message) = crate::secure::ensure_roots() {
+        let checked = if read_only(&req) && !elevated { crate::secure::check_roots_readonly() } else { crate::secure::ensure_roots() };
+        if let Err(message) = checked {
             crate::log::error(&format!("refused: {}", message));
             return Response::Err { message };
         }

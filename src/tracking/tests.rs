@@ -510,3 +510,39 @@ fn members_are_validated_strictly() {
     d.members = Some(big);
     assert!(validate_item(&d).is_err());
 }
+
+/// The window (not elevated) lists the records although the folders cannot be secured by it. Before 1.0.2 every
+/// request for the list first ran `secure::ensure_roots`, which an ordinary user cannot do (error 5, then 1307), so the
+/// list came back as an error that the window threw away.
+#[test]
+fn an_unelevated_window_reads_the_list_when_the_folders_cannot_be_secured() {
+    let dir = tdir("window-read");
+    let store = Store::test(dir.join("Tracked"));
+    store.save(&record(vec![item(1, Kind::Dir, r"D:\Games\Bluefin")])).unwrap();
+    crate::secure::ROOTS_REFUSED.with(|r| *r.borrow_mut() = Some(crate::secure::refusal(&dir, "it cannot be opened (error 5)")));
+    let mut st = crate::ipc::HelperState { test_store: Some(store), ..Default::default() };
+    // The window: reads without repairing anything.
+    match crate::ipc::handle_as(&mut st, Request::TrackList, false) {
+        Response::TrackedList { records, problems } => {
+            assert_eq!(records.len(), 1);
+            assert!(problems.is_empty());
+        }
+        other => panic!("the window got {:?} instead of the list", other),
+    }
+    assert!(matches!(crate::ipc::handle_as(&mut st, Request::TrackedScan { record_id: "t1-abcd".into(), others: vec![] }, false), Response::Scan { .. }));
+    // The elevated helper still secures the folders first, and refuses when it cannot.
+    assert!(matches!(crate::ipc::handle_as(&mut st, Request::TrackList, true), Response::Err { .. }));
+    crate::secure::ROOTS_REFUSED.with(|r| *r.borrow_mut() = None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_missing_records_folder_is_an_empty_list() {
+    let dir = tdir("window-none");
+    let mut st = crate::ipc::HelperState { test_store: Some(Store::test(dir.join("Tracked"))), ..Default::default() };
+    match crate::ipc::handle_as(&mut st, Request::TrackList, false) {
+        Response::TrackedList { records, problems } => assert!(records.is_empty() && problems.is_empty()),
+        other => panic!("{:?}", other),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

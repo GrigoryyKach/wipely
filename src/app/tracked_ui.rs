@@ -22,6 +22,8 @@ pub(super) struct DraftData {
 
 pub(super) enum TrackMsg {
     Records(Vec<TrackedSummary>, Vec<String>),
+    /// The list could not be read: the text of the reason. The list already shown stays.
+    RecordsFailed(String),
     Picked(PathBuf),
     Started(Result<String, String>),
     Tick { files: u64, wrapped: bool, alive: usize },
@@ -58,6 +60,7 @@ pub(super) struct TrackUi {
     pub stage: Stage,
     pub records: Vec<TrackedSummary>,
     pub problems: Vec<String>,
+    pub load_error: Option<String>,
     pub loaded: bool,
     pub stop: Arc<AtomicBool>,
     pub cancel: Arc<AtomicBool>,
@@ -110,21 +113,28 @@ fn bad(r: Response) -> String {
     }
 }
 
+/// Reads the tracked records. They are readable without elevation. A failure is a message, never an empty list.
+pub(super) fn read_records() -> TrackMsg {
+    match Client::local().call(Request::TrackList) {
+        Ok(Response::TrackedList { records, problems }) => TrackMsg::Records(records, problems),
+        Ok(r) => TrackMsg::RecordsFailed(bad(r)),
+        Err(e) => TrackMsg::RecordsFailed(e),
+    }
+}
+
 impl App {
     pub(super) fn load_records(&mut self, ctx: &egui::Context) {
         if self.demo() {
             self.track.records = demo::tracked_records();
+            self.track.load_error = None;
             self.track.loaded = true;
             return;
         }
         self.track.loaded = true;
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            // Records are readable without elevation.
-            if let Ok(Response::TrackedList { records, problems }) = Client::local().call(Request::TrackList) {
-                let _ = tx.send(Msg::Track(TrackMsg::Records(records, problems)));
-                ctx.request_repaint();
-            }
+            let _ = tx.send(Msg::Track(read_records()));
+            ctx.request_repaint();
         });
     }
 
@@ -282,9 +292,7 @@ impl App {
         let connecting = self.s().st_connecting.to_string();
         std::thread::spawn(move || {
             let _ = App::get_client(&slot, false, &tx, &connecting).and_then(|c| c.call(Request::TrackedForget { record_id: id }));
-            if let Ok(Response::TrackedList { records, problems }) = Client::local().call(Request::TrackList) {
-                let _ = tx.send(Msg::Track(TrackMsg::Records(records, problems)));
-            }
+            let _ = tx.send(Msg::Track(read_records()));
             ctx.request_repaint();
         });
     }
@@ -294,6 +302,11 @@ impl App {
             TrackMsg::Records(r, bad) => {
                 self.track.records = r;
                 self.track.problems = bad;
+                self.track.load_error = None;
+                self.track.loaded = true;
+            }
+            TrackMsg::RecordsFailed(e) => {
+                self.track.load_error = Some(e);
                 self.track.loaded = true;
             }
             TrackMsg::Picked(p) => self.start_track(ctx, Some(p)),
@@ -411,9 +424,21 @@ impl App {
             ui.add_space(8.0);
             ui.add(egui::Label::new(RichText::new(s.t_problems.replace("{n}", &self.track.problems.len().to_string())).font(theme::reg(13.0)).color(p.warning)).wrap());
         }
+        if let Some(e) = self.track.load_error.clone() {
+            ui.add_space(8.0);
+            let text = s.t_load_failed.replace("{reason}", &wipely::msg::tr(&e, self.lang.code()));
+            ui.add(egui::Label::new(RichText::new(text).font(theme::reg(13.5)).color(p.negative)).wrap());
+            ui.add_space(6.0);
+            if theme::button(ui, s.t_retry, Btn::Secondary, p).clicked() {
+                self.track.load_error = None;
+                self.load_records(ctx);
+            }
+        }
         ui.add_space(16.0);
         if self.track.records.is_empty() {
-            theme::hint(ui, s.t_none, p);
+            if self.track.load_error.is_none() {
+                theme::hint(ui, s.t_none, p);
+            }
             return;
         }
         let mut uninstall: Option<String> = None;

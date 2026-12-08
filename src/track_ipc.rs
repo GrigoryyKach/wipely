@@ -186,7 +186,14 @@ pub fn resume(st: &mut HelperState, id: &str) -> Response {
 }
 
 pub fn list(st: &HelperState) -> Response {
-    let (records, problems) = store(st).list();
+    let store = store(st);
+    // A missing folder is an empty list; a folder that exists but cannot be read is an error the window shows.
+    if let Err(e) = std::fs::read_dir(&store.dir) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return err(format!("the records folder cannot be read: {}", e));
+        }
+    }
+    let (records, problems) = store.list();
     Response::TrackedList { records, problems }
 }
 

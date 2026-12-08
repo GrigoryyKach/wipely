@@ -142,7 +142,7 @@ struct ShotDriver {
     done: Arc<std::sync::atomic::AtomicBool>,
 }
 
-const SHOT_STEPS: [&str; 15] = ["intro-1", "intro-2", "intro-3", "list", "setup", "review", "quarantine", "settings", "summary", "cleaner", "cleaner-confirm", "large", "tracked", "track-running", "track-review"];
+const SHOT_STEPS: [&str; 16] = ["intro-1", "intro-2", "intro-3", "list", "setup", "review", "quarantine", "settings", "summary", "cleaner", "cleaner-confirm", "large", "tracked", "track-running", "track-review", "tracked-error"];
 
 pub struct App {
     cfg: Config,
@@ -302,8 +302,12 @@ impl App {
             let mut p = programs::list_win32();
             p.extend(wipely::winrt::list_store());
             // Tracked installs join the list (their records are readable without elevation).
-            if let Ok(wipely::ipc::Response::TrackedList { records, .. }) = Client::local().call(wipely::ipc::Request::TrackList) {
-                wipely::tracking::merge_tracked(&mut p, &records);
+            match tracked_ui::read_records() {
+                tracked_ui::TrackMsg::Records(records, _) => wipely::tracking::merge_tracked(&mut p, &records),
+                // The Tracked installs page shows the reason and a retry button.
+                failed => {
+                    let _ = tx.send(Msg::Track(failed));
+                }
             }
             let todo: Vec<(String, String)> = p.iter().filter(|x| x.size_kb.is_none()).filter_map(|x| x.install_location.clone().map(|l| (x.id.clone(), l))).collect();
             let _ = tx.send(Msg::Programs(p));
@@ -761,6 +765,16 @@ impl App {
                     self.page = Page::Tracked;
                     self.track.stage = tracked_ui::Stage::Idle;
                     self.track.records = demo::tracked_records();
+                    self.track.load_error = None;
+                    self.track.loaded = true;
+                }
+                "tracked-error" => {
+                    // The list could not be read (demo text); the records shown before stay, with the reason and a retry button.
+                    self.flow = Flow::None;
+                    self.page = Page::Tracked;
+                    self.track.stage = tracked_ui::Stage::Idle;
+                    self.track.records = demo::tracked_records();
+                    self.track.load_error = Some("the records folder cannot be read: Access is denied. (os error 5)".into());
                     self.track.loaded = true;
                 }
                 "track-running" => {
